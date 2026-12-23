@@ -17,7 +17,7 @@ use RuntimeException;
  * 
  * @package IsraelNogueira\galaxyDB\Security
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -54,7 +54,7 @@ class ColumnGuard
     /**
      * Colunas sensíveis que devem sempre ser bloqueadas
      */
-    private const SENSITIVE_COLUMNS = [
+    public const SENSITIVE_COLUMNS = [
         'password',
         'senha',
         'hash',
@@ -72,7 +72,7 @@ class ColumnGuard
     /**
      * Funções sensíveis que devem sempre ser bloqueadas
      */
-    private const SENSITIVE_FUNCTIONS = [
+    public const SENSITIVE_FUNCTIONS = [
         'SLEEP',
         'BENCHMARK',
         'LOAD_FILE',

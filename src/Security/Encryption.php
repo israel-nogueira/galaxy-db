@@ -14,22 +14,44 @@ namespace IsraelNogueira\galaxyDB\Security;
  * 
  * @package IsraelNogueira\galaxyDB\Security
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
 class Encryption
 {
     /**
-     * Algoritmo de criptografia utilizado
-     * AES-256-CBC é considerado um dos mais seguros
+     * Algoritmo de criptografia utilizado (modo CBC + caminho legado)
      */
     private const CIPHER = 'aes-256-cbc';
+
+    /**
+     * Algoritmo autenticado utilizado no modo GCM
+     */
+    private const GCM_CIPHER = 'aes-256-gcm';
 
     /**
      * Algoritmo de hash para derivação de chave
      */
     private const HASH_ALGO = 'sha256';
+
+    /**
+     * Prefixo do envelope v1. Faz parte do contrato do formato:
+     * testes e integrações podem depender dele para detectar a versão.
+     *
+     * Formato: 'GX1.' + base64(IV || CIFRA || AUTH), onde
+     * - CBC: IV de 16 bytes aleatórios, AUTH = HMAC-SHA256(IV||CIFRA, macKey);
+     * - GCM: IV de 12 bytes aleatórios, AUTH = tag GCM de 16 bytes.
+     */
+    private const ENVELOPE_PREFIX = 'GX1.';
+
+    private const HKDF_SALT = 'galaxydb-v1';
+    private const HKDF_INFO_ENC = 'galaxydb-enc-v1';
+    private const HKDF_INFO_MAC = 'galaxydb-mac-v1';
+
+    private const GCM_IV_LENGTH = 12;
+    private const GCM_TAG_LENGTH = 16;
+    private const HMAC_LENGTH = 32;
 
     /**
      * Chave de criptografia
@@ -69,44 +91,51 @@ class Encryption
      * @throws \RuntimeException Se cipher não estiver disponível
      */
     public function __construct(
-        ?string $key = null, 
+        ?string $key = null,
         ?string $iv = null,
         string $mode = 'CBC'
     ) {
-        // Verifica disponibilidade do cipher
-        if (!self::isCipherAvailable()) {
-            throw new \RuntimeException(
-                "Cipher " . self::CIPHER . " não está disponível no sistema"
-            );
-        }
-
         // Define modo
         $this->mode = strtoupper($mode);
-        if (!in_array($this->mode, ['CBC', 'GCM'])) {
+        if (!in_array($this->mode, ['CBC', 'GCM'], true)) {
             $this->mode = 'CBC';
         }
 
-        // Obtém chave e IV
-        $this->key = $key ?? getEnv('GALAXY_CRYPT_KEY') ?? '';
-        $this->iv = $iv ?? getEnv('GALAXY_CRYPT_IV') ?? '';
+        // Verifica disponibilidade do cipher do modo (sem fallback silencioso)
+        $cipher = $this->mode === 'GCM' ? self::GCM_CIPHER : self::CIPHER;
+        if (!in_array($cipher, openssl_get_cipher_methods(), true)) {
+            throw new \RuntimeException(
+                "Cipher {$cipher} não está disponível no sistema"
+            );
+        }
 
-        // Valida chave e IV
-        if (empty($this->key)) {
+        // Obtém chave (getenv retorna false quando ausente: normaliza para null)
+        if ($key === null) {
+            $envKey = getenv('GALAXY_CRYPT_KEY');
+            $key = is_string($envKey) && $envKey !== '' ? $envKey : null;
+        }
+
+        if ($key === null || $key === '') {
             throw new \RuntimeException("Chave de criptografia não configurada");
         }
 
-        // Deriva chave se necessário
-        if (strlen($this->key) < 32) {
-            $this->key = $this->deriveKey($this->key);
+        // Deriva chave curta (mesma regra do formato legado)
+        $this->key = strlen($key) < 32 ? $this->deriveKey($key) : $key;
+
+        // IV da instância: usado só pelo caminho legado. O envelope v1
+        // gera um IV aleatório por mensagem e o embute no payload.
+        if ($iv === null) {
+            $envIv = getenv('GALAXY_CRYPT_IV');
+            $iv = is_string($envIv) && $envIv !== '' ? $envIv : null;
         }
 
-        // Define tamanho do IV
         $this->ivLength = openssl_cipher_iv_length(self::CIPHER);
-        
-        // Gera IV se não fornecido
-        if (empty($this->iv) || strlen($this->iv) < $this->ivLength) {
-            $this->iv = $this->generateIV();
+
+        if ($iv === null || strlen($iv) < $this->ivLength) {
+            $iv = $this->generateIV();
         }
+
+        $this->iv = $iv;
     }
 
     /**
@@ -131,66 +160,80 @@ class Encryption
     }
 
     /**
-     * Criptografa dados usando AES-256-CBC/GCM
-     * 
+     * Criptografa dados no envelope v1 (IV aleatório por mensagem).
+     *
+     * - CBC: AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC);
+     * - GCM: AES-256-GCM com tag de 16 bytes.
+     * Chaves de cifra e MAC são derivadas via HKDF da chave configurada.
+     *
      * @param mixed $data Dados a serem criptografados
-     * @param bool $encodeBase64 Se deve codificar em base64
-     * @return string Dados criptografados
+     * @param bool $encodeBase64 Se deve codificar o payload em base64
+     * @return string Envelope 'GX1.' + payload
      * @throws \RuntimeException Se falhar a criptografia
      */
     public function encrypt(mixed $data, bool $encodeBase64 = true): string
     {
         $dataString = (string) $data;
-        
-        // Valida dados
+
         if ($dataString === '') {
             return '';
         }
 
         $this->tag = null;
+        $encKey = $this->encryptionKey();
 
         if ($this->mode === 'GCM') {
+            $iv = random_bytes(self::GCM_IV_LENGTH);
+            $tag = '';
             $encrypted = openssl_encrypt(
                 $dataString,
-                self::CIPHER,
-                $this->key,
+                self::GCM_CIPHER,
+                $encKey,
                 OPENSSL_RAW_DATA,
-                $this->iv,
-                $this->tag,
+                $iv,
+                $tag,
                 '',
-                16 // Tag length
+                self::GCM_TAG_LENGTH
             );
+
+            if ($encrypted === false || strlen($tag) !== self::GCM_TAG_LENGTH) {
+                throw new \RuntimeException(
+                    "Falha na criptografia: " . openssl_error_string()
+                );
+            }
+
+            $this->tag = $tag;
+            $payload = $iv . $encrypted . $tag;
         } else {
+            $iv = random_bytes($this->ivLength);
             $encrypted = openssl_encrypt(
                 $dataString,
                 self::CIPHER,
-                $this->key,
+                $encKey,
                 OPENSSL_RAW_DATA,
-                $this->iv
+                $iv
             );
+
+            if ($encrypted === false) {
+                throw new \RuntimeException(
+                    "Falha na criptografia: " . openssl_error_string()
+                );
+            }
+
+            $payload = $iv . $encrypted;
+            $payload .= hash_hmac(self::HASH_ALGO, $payload, $this->macKey(), true);
         }
 
-        if ($encrypted === false) {
-            throw new \RuntimeException(
-                "Falha na criptografia: " . openssl_error_string()
-            );
-        }
-
-        // Se GCM, concatena tag no final
-        if ($this->mode === 'GCM' && $this->tag !== null) {
-            $encrypted = $encrypted . $this->tag;
-        }
-
-        return $encodeBase64 ? base64_encode($encrypted) : $encrypted;
+        return self::ENVELOPE_PREFIX . ($encodeBase64 ? base64_encode($payload) : $payload);
     }
 
     /**
-     * Descriptografa dados criptografados com AES-256-CBC/GCM
-     * 
+     * Descriptografa envelope v1 ou cifra legada (IV fixo, sem autenticação).
+     *
      * @param string $data Dados criptografados
-     * @param bool $encodedBase64 Se os dados estão em base64
+     * @param bool $encodedBase64 Se o payload está em base64
      * @return string Dados descriptografados
-     * @throws \RuntimeException Se falhar a descriptografia
+     * @throws \RuntimeException Se falhar a descriptografia ou a autenticação
      */
     public function decrypt(string $data, bool $encodedBase64 = true): string
     {
@@ -198,35 +241,74 @@ class Encryption
             return '';
         }
 
-        $dataDecoded = $encodedBase64 ? base64_decode($data, true) : $data;
-        
-        if ($dataDecoded === false) {
-            throw new \RuntimeException("Base64 inválido para descriptografia");
+        if (str_starts_with($data, self::ENVELOPE_PREFIX)) {
+            return $this->decryptEnvelope(substr($data, strlen(self::ENVELOPE_PREFIX)), $encodedBase64);
+        }
+
+        return $this->decryptLegacy($data, $encodedBase64);
+    }
+
+    /**
+     * Abre e autentica um envelope v1.
+     */
+    private function decryptEnvelope(string $payload, bool $encodedBase64): string
+    {
+        $bin = $encodedBase64 ? base64_decode($payload, true) : $payload;
+
+        if ($bin === false || $bin === '') {
+            throw new \RuntimeException("Envelope inválido para descriptografia");
         }
 
         if ($this->mode === 'GCM') {
-            // Separa dados da tag (16 bytes no final)
-            $tagLength = 16;
-            $encryptedData = substr($dataDecoded, 0, -$tagLength);
-            $this->tag = substr($dataDecoded, -$tagLength);
-            
+            $minLength = self::GCM_IV_LENGTH + self::GCM_TAG_LENGTH + 1;
+            if (strlen($bin) < $minLength) {
+                throw new \RuntimeException("Envelope GCM inválido ou adulterado");
+            }
+
+            $iv = substr($bin, 0, self::GCM_IV_LENGTH);
+            $tag = substr($bin, -self::GCM_TAG_LENGTH);
+            $encryptedData = substr($bin, self::GCM_IV_LENGTH, -self::GCM_TAG_LENGTH);
+
             $decrypted = openssl_decrypt(
                 $encryptedData,
-                self::CIPHER,
-                $this->key,
+                self::GCM_CIPHER,
+                $this->encryptionKey(),
                 OPENSSL_RAW_DATA,
-                $this->iv,
-                $this->tag
+                $iv,
+                $tag
             );
-        } else {
-            $decrypted = openssl_decrypt(
-                $dataDecoded,
-                self::CIPHER,
-                $this->key,
-                OPENSSL_RAW_DATA,
-                $this->iv
-            );
+
+            if ($decrypted === false) {
+                throw new \RuntimeException("Falha na descriptografia: dados adulterados ou chave incorreta");
+            }
+
+            $this->tag = $tag;
+
+            return $decrypted;
         }
+
+        $minLength = $this->ivLength + self::HMAC_LENGTH + 1;
+        if (strlen($bin) < $minLength) {
+            throw new \RuntimeException("Envelope CBC inválido ou adulterado");
+        }
+
+        $iv = substr($bin, 0, $this->ivLength);
+        $mac = substr($bin, -self::HMAC_LENGTH);
+        $signed = substr($bin, 0, -self::HMAC_LENGTH);
+        $encryptedData = substr($signed, $this->ivLength);
+
+        $expected = hash_hmac(self::HASH_ALGO, $signed, $this->macKey(), true);
+        if (!hash_equals($expected, $mac)) {
+            throw new \RuntimeException("Falha na autenticação: dados adulterados ou chave incorreta");
+        }
+
+        $decrypted = openssl_decrypt(
+            $encryptedData,
+            self::CIPHER,
+            $this->encryptionKey(),
+            OPENSSL_RAW_DATA,
+            $iv
+        );
 
         if ($decrypted === false) {
             throw new \RuntimeException(
@@ -235,6 +317,51 @@ class Encryption
         }
 
         return $decrypted;
+    }
+
+    /**
+     * Descriptografa cifra do formato antigo (IV fixo da instância, sem MAC).
+     * Mantido para leitura de dados já gravados; escrita nova usa o envelope v1.
+     */
+    private function decryptLegacy(string $data, bool $encodedBase64): string
+    {
+        $dataDecoded = $encodedBase64 ? base64_decode($data, true) : $data;
+
+        if ($dataDecoded === false) {
+            throw new \RuntimeException("Base64 inválido para descriptografia");
+        }
+
+        $decrypted = openssl_decrypt(
+            $dataDecoded,
+            self::CIPHER,
+            $this->key,
+            OPENSSL_RAW_DATA,
+            $this->iv
+        );
+
+        if ($decrypted === false) {
+            throw new \RuntimeException(
+                "Falha na descriptografia: " . openssl_error_string()
+            );
+        }
+
+        return $decrypted;
+    }
+
+    /**
+     * Chave de cifra do envelope v1, derivada via HKDF.
+     */
+    private function encryptionKey(): string
+    {
+        return hash_hkdf(self::HASH_ALGO, $this->key, 32, self::HKDF_INFO_ENC, self::HKDF_SALT);
+    }
+
+    /**
+     * Chave de MAC do envelope v1 (CBC), derivada via HKDF.
+     */
+    private function macKey(): string
+    {
+        return hash_hkdf(self::HASH_ALGO, $this->key, 32, self::HKDF_INFO_MAC, self::HKDF_SALT);
     }
 
     /**
@@ -404,34 +531,50 @@ class Encryption
     public function decryptFromJson(string $json, bool $encodedBase64 = true): string
     {
         $data = json_decode($json, true);
-        
-        if (!isset($data['data']) || !isset($data['iv'])) {
+
+        if (!is_array($data) || !isset($data['data'])) {
             throw new \RuntimeException("JSON inválido para descriptografia");
         }
 
-        // Cria nova instância com IV do JSON
-        $tempEncryption = new self(
-            $this->key,
-            $data['iv'],
-            $data['mode'] ?? 'CBC'
-        );
-
-        // Se GCM, define a tag
-        if (isset($data['tag']) && ($data['mode'] ?? 'CBC') === 'GCM') {
-            $tempEncryption->tag = $encodedBase64 ? base64_decode($data['tag']) : $data['tag'];
+        // Envelope v1 é autocontido (IV dentro do payload): dispensa o IV do JSON.
+        if (is_string($data['data']) && str_starts_with($data['data'], self::ENVELOPE_PREFIX)) {
+            return $this->decrypt($data['data'], $encodedBase64);
         }
 
-        return $tempEncryption->decrypt($data['data'], $encodedBase64);
+        if (!isset($data['iv'])) {
+            throw new \RuntimeException("JSON inválido para descriptografia");
+        }
+
+        // O IV foi gravado em base64: decodifica antes de reconstruir a instância.
+        $iv = $encodedBase64 ? base64_decode((string) $data['iv'], true) : (string) $data['iv'];
+        if ($iv === false || $iv === '') {
+            throw new \RuntimeException("IV inválido no JSON para descriptografia");
+        }
+
+        $tempEncryption = new self(
+            $this->key,
+            $iv,
+            (string) ($data['mode'] ?? 'CBC')
+        );
+
+        return $tempEncryption->decrypt((string) $data['data'], $encodedBase64);
     }
 
     /**
-     * Verifica se os dados estão criptografados (detecta padrão base64)
-     * 
+     * Verifica se os dados estão criptografados.
+     *
+     * Reconhece o envelope v1 pelo prefixo; para o formato legado mantém
+     * a heurística de base64 (não usar para decisões de segurança).
+     *
      * @param string $data Dados a verificar
      * @return bool True se parece criptografado
      */
     public static function isEncrypted(string $data): bool
     {
+        if (str_starts_with($data, self::ENVELOPE_PREFIX)) {
+            return true;
+        }
+
         // Verifica se é base64 válido
         if (!Validator::isValidBase64($data)) {
             return false;

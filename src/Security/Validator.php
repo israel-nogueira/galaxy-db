@@ -16,7 +16,7 @@ use Exception;
  * 
  * @package IsraelNogueira\galaxyDB\Security
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -76,8 +76,11 @@ class Validator
     ];
 
     /**
-     * Sanitiza string para prevenir SQL Injection
-     * 
+     * Sanitiza string para prevenir SQL Injection (legado).
+     *
+     * @deprecated Não usar em código novo: remover caracteres corrompe dado
+     * legítimo e não é barreira de segurança; use prepared statements.
+     *
      * @param string $input String a ser sanitizada
      * @return string String sanitizada
      */
@@ -89,8 +92,11 @@ class Validator
     }
 
     /**
-     * Sanitiza com escape de caracteres especiais
-     * 
+     * Sanitiza com escape de caracteres especiais (legado).
+     *
+     * @deprecated Não usar para SQL: addslashes não é escape seguro
+     * (falha por charset). Use prepared statements ou PDO::quote.
+     *
      * @param string $input String a ser sanitizada
      * @return string String com escape
      */

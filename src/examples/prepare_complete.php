@@ -185,7 +185,7 @@ $users = new UsuariosModel();
 // Insert condicional (usando INSERT SELECT com WHERE)
 $users->nome = 'Usuario Especial';
 $users->email = 'especial@test.com';
-$users->where('NOW() > "2024-01-01 00:00:00"'); // Só insere se condição for verdadeira
+$users->whereRaw('NOW() > "2024-01-01 00:00:00"'); // Só insere se condição for verdadeira
 $users->prepare_insert();
 
 // Update com múltiplos WHERE

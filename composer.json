@@ -1,10 +1,9 @@
 {
     "name": "israel-nogueira/galaxy-db",
     "description": "ORM simples para PHP e Base de Dados",
-    "keywords": [ "ORM", "mariadb", "mysql","pgsql","sqlite","ibase","fbird","oracle","mssql","dblib","sqlsrv"], 
+    "keywords": [ "ORM", "mariadb", "mysql", "pgsql", "sqlite", "ibase", "fbird", "oracle", "mssql", "dblib", "sqlsrv" ],
     "type": "library",
-    "license": "GPL-3.0-or-later",
-    "keywords": [],
+    "license": "MIT",
     "authors": [
         {
             "name": "Israel Nogueira",
@@ -12,16 +11,20 @@
         }
     ],
     "scripts": {
-        "galaxy": "php vendor/israel-nogueira/galaxy-db/src/galaxy"
+        "test": "php tests/run.php",
+        "smoke": "php tests/smoke-mysql.php"
     },
     "autoload": {
         "psr-4": {
-            "IsraelNogueira\\galaxyDB\\": "src/",
-            "IsraelNogueira\\Models\\": "app/Models/"
+            "IsraelNogueira\\galaxyDB\\": "src/"
         }
     },
     "require": {
-        "php": ">=7.4"
+        "php": ">=8.1",
+        "ext-pdo": "*"
+    },
+    "suggest": {
+        "ext-openssl": "Necessário para IsraelNogueira\\galaxyDB\\Security\\Encryption"
     },
     "minimum-stability": "stable"
 }

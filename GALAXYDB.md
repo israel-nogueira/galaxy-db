@@ -90,16 +90,13 @@ $db->insertBatch([
     ['name' => 'Maria', 'email' => 'm@m.com'],
 ]);
 
-// ON DUPLICATE KEY UPDATE (upsert)
+// ON DUPLICATE KEY UPDATE (upsert) via SQL explícito
 $db = new GalaxyDB();
-$db->table('users');
-$db->name  = 'João';
-$db->email = 'joao@email.com';
-$db->on_duplicate();
-$db->prepare_insert('ins');
-$db->clear();
-$db->transaction(function($error) { die($error); });
-$db->execQuery(function($success) {});
+$affected = $db->exec(
+    'INSERT INTO users (name, email) VALUES (:name, :email) ' .
+    'ON DUPLICATE KEY UPDATE name = :name, email = :email',
+    [':name' => 'João', ':email' => 'joao@email.com']
+);
 
 
 // DA UPDATE EM UM OBJETO INTEIRO AO INVES DE COLUNA POR COLUNA 
@@ -145,7 +142,7 @@ $db->where('id', 1);
 $db->prepare_update('upd');
 $db->transaction(function($error) { die($error); });
 $db->execQuery(function($success) {});
-$affected = $db->_num_rows['upd'];
+$affected = $db->getAffectedRows();
 
 // Simples (sem prepare)
 $db = new GalaxyDB();
@@ -167,7 +164,7 @@ $db->where('id', 1);
 $db->prepare_delete('del');
 $db->transaction(function($error) { die($error); });
 $db->execQuery(function($success) {});
-$affected = $db->_num_rows['del'];
+$affected = $db->getAffectedRows();
 
 // Simples (sem prepare)
 $db = new GalaxyDB();
@@ -237,6 +234,9 @@ class UserModel extends GalaxyDB {
 }
 ```
 
+Respostas limitadas a 5000 linhas por padrão (inclusive `length=-1`).
+Para ajustar: `prepare_dataTable($cols, null, false, 60, $maximo)`.
+
 ---
 
 ## WHERE — todos os tipos
@@ -251,7 +251,106 @@ $db->whereIn('coluna', [1, 2, 3]);
 $db->whereBetween('coluna', $min, $max);
 $db->whereLike('coluna', '%valor%');
 $db->orWhere('coluna', $valor);
-$db->having('expressao');
+$db->having('COUNT(*)', 5, '>');   // estruturado: coluna/agregado + valor + operador
+$db->havingRaw('COUNT(*) > 5');    // SQL explícito
+```
+
+---
+
+## SQL EXPLÍCITO (métodos Raw)
+
+Os métodos estruturados validam identificadores e rejeitam expressões.
+Para SQL escrito pelo desenvolvedor, use os métodos `*Raw`:
+
+```php
+$db->whereRaw('YEAR(created_at) = :ano', [':ano' => 2024]);
+$db->havingRaw('COUNT(*) > 5');
+$db->joinRaw('LEFT', 'deps d', 'd.id = u.dep OR d.id IS NULL');
+$db->columRaw('COUNT(*) AS total');
+$db->selectRaw('COUNT(*) AS total');
+$db->firstRaw('COUNT(*) AS total');
+$db->orderByRaw('RAND()');
+$db->tableRaw('(SELECT id FROM users) AS u');
+```
+
+---
+
+## VALORES RAW (command())
+
+```php
+$db->created_at = $db->command('NOW()');         // insert/update: literal
+$db->total = $db->command('total + 1');
+$db->where('created_at', $db->command('NOW()')); // where/having também
+```
+
+Só expressões do desenvolvedor, nunca entrada do usuário.
+
+---
+
+## UPDATE/DELETE EXIGEM WHERE
+
+```php
+$db->table('users');
+$db->name = 'x';
+$db->update(); // ❌ lança exceção: sem WHERE não é permitido
+
+$db->table('users');
+$db->where('id', 1);
+$db->update(); // ✅
+
+// Escrita consciente na tabela inteira (confirmação one-shot)
+$db->table('users');
+$db->allowFullTable();
+$db->delete(); // ✅ apaga tudo — use com consciência
+```
+
+---
+
+## BASE64/CRIPTO AUTOMÁTICOS (model)
+
+```php
+class Doc extends GalaxyDB {
+    protected string $table = 'docs';
+    protected array $base64Columns = ['payload'];
+    protected array $encryptedColumns = ['cpf']; // AES-256-GCM, requer GALAXY_CRYPT_KEY
+}
+```
+
+- `insert`/`update` codificam sozinhos; `select` decodifica sozinho;
+- `where()` em coluna base64 codifica o valor; em coluna crypt, busca
+  por valor é impossível (IV aleatório) e lança exceção — filtre por id;
+- base64 NÃO é segurança, só codificação; cripto é estrita e falha
+  alto em dado adulterado;
+- declare as listas só após migrar os dados (backfill).
+
+Fluente one-shot (todas as strings da operação, consumido ao executar):
+
+```php
+$db->base64()->insert();
+$db->isCrypt()->insert();
+```
+
+## LEITURA OCULTA BLOQUEADAS
+
+Colunas em `columnsBlocked` (+ sensíveis em `strict`) saem do resultado:
+
+```php
+$user->where('id', 1)->first();                // sem password/token
+$user->withBlocked()->where('id', 1)->first(); // com tudo (ex.: login)
+```
+
+## TRANSAÇÃO COM CLOSURE
+
+`transaction()` é a API do modo batch. Para callback com commit/rollback
+automáticos, use `transactional()`:
+
+```php
+$db = new GalaxyDB();
+$db->transactional(function ($db) {
+    $db->table('users');
+    $db->name = 'João';
+    $db->insert();
+}); // commit automático; exceção => rollback
 ```
 
 ---
@@ -299,7 +398,8 @@ $db->limit(10, 20);              // LIMIT 20,10 — (quantidade, offset)
 $db->groupBy('dep_id');
 $db->distinct();
 $db->setDebug(true);
-$db->getLastQuery();
+$db->debugBindings();            // valores crus no log — só depuração local!
+$db->getLastQuery();             // (bindings vêm redigidos por padrão)
 $db->sp_nome_procedure($p1, $p2); // Stored Procedure via mágica
 ```
 

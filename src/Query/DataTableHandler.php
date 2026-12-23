@@ -8,6 +8,11 @@ use IsraelNogueira\galaxyDB\Core\GalaxyDB;
 
 class DataTableHandler
 {
+    /**
+     * Teto padrão de registros por resposta (nunca emite linhas ilimitadas).
+     */
+    public const DEFAULT_MAX_LENGTH = 5000;
+
     private GalaxyDB $query;
     private array $request;
     private array $searchableColumns = [];
@@ -15,6 +20,7 @@ class DataTableHandler
     private bool $returnAllData = false;
     private bool $strictMode = false;
     private array $columnAliases = [];
+    private int $maxLength = self::DEFAULT_MAX_LENGTH;
 
     public function __construct(GalaxyDB $query, array $request)
     {
@@ -27,8 +33,8 @@ class DataTableHandler
         // SQL da query original (com WHERE/HAVING do usuário intactos)
         $innerSql = $this->query->toSql();
 
-        // Bindings do WHERE original — necessários para executar a subquery
-        $innerBindings = $this->query->getWhereBindings();
+        // Bindings da query original — necessários para executar a subquery
+        $innerBindings = $this->query->resolveBindings($this->query->getAllBindings());
 
         // Total sem filtros do DataTable
         $recordsTotal = $this->getTotalRecords($innerSql, $innerBindings);
@@ -81,6 +87,11 @@ class DataTableHandler
             $columns,
             fn($col) => !empty($col) && $col !== 'null'
         ));
+
+        foreach ($this->searchableColumns as $col) {
+            $this->assertSafeColumn((string) $col);
+        }
+
         return $this;
     }
 
@@ -90,7 +101,23 @@ class DataTableHandler
             $columns,
             fn($col) => !empty($col) && $col !== 'null'
         ));
+
+        foreach ($this->orderableColumns as $col) {
+            $this->assertSafeColumn((string) $col);
+        }
+
         return $this;
+    }
+
+    /**
+     * Garante que a coluna é um identificador simples (só o que a camada
+     * externa `_dt` endereça). Falha rápido em vez de interpolar sujo.
+     */
+    private function assertSafeColumn(string $column): void
+    {
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $column)) {
+            throw new \InvalidArgumentException("Coluna de DataTable inválida: {$column}");
+        }
     }
 
     public function withAllData(bool $enabled = true): self
@@ -107,7 +134,20 @@ class DataTableHandler
 
     public function setColumnAliases(array $aliases): self
     {
+        foreach ($aliases as $alias) {
+            $this->assertSafeColumn((string) $alias);
+        }
+
         $this->columnAliases = $aliases;
+        return $this;
+    }
+
+    /**
+     * Define o teto de registros por resposta (vale até para length=-1).
+     */
+    public function setMaxLength(int $max): self
+    {
+        $this->maxLength = max(1, $max);
         return $this;
     }
 
@@ -179,7 +219,7 @@ class DataTableHandler
             return '';
         }
 
-        $pattern    = $this->quote('%' . $this->normalizeSearch($search) . '%');
+        $pattern    = $this->quote('%' . $this->escapeLike($this->normalizeSearch($search)) . '%');
         $conditions = array_map(
             fn($col) => $this->buildSearchCondition($col, $pattern),
             $this->searchableColumns
@@ -189,19 +229,23 @@ class DataTableHandler
     }
 
     /**
-     * Constrói condição de busca para uma coluna
+     * Constrói condição de busca para uma coluna (LIKE com ESCAPE explícito).
      */
     private function buildSearchCondition(string $column, string $pattern): string
     {
         // Se tem alias definido, usa o alias
         $colName = $this->columnAliases[$column] ?? $column;
-        
-        // Se é uma coluna com alias no formato "tabela.coluna"
-        if (strpos($colName, '.') !== false) {
-            return "`_dt`.`{$colName}` LIKE {$pattern}";
-        }
-        
-        return "`_dt`.`{$colName}` LIKE {$pattern}";
+        $this->assertSafeColumn($colName);
+
+        return "`_dt`.`{$colName}` LIKE {$pattern} ESCAPE '\\'";
+    }
+
+    /**
+     * Escapa curingas do LIKE vindos do usuário (%, _ e a própria barra).
+     */
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
     }
 
     /**
@@ -217,9 +261,8 @@ class DataTableHandler
             $columnName = $column['data'] ?? null;
 
             if (!empty($search) && $columnName && in_array(strtoupper($columnName), $searchableUpper)) {
-                $pattern      = $this->quote('%' . $this->normalizeSearch($search) . '%');
-                $colName = $this->columnAliases[$columnName] ?? $columnName;
-                $conditions[] = "`_dt`.`{$colName}` LIKE {$pattern}";
+                $pattern      = $this->quote('%' . $this->escapeLike($this->normalizeSearch($search)) . '%');
+                $conditions[] = $this->buildSearchCondition($columnName, $pattern);
             }
         }
 
@@ -250,6 +293,7 @@ class DataTableHandler
                 $col = $columns[$idx]['data'] ?? null;
                 if (!empty($col) && $col !== 'null' && in_array(strtoupper($col), $orderableUpper)) {
                     $colName = $this->columnAliases[$col] ?? $col;
+                    $this->assertSafeColumn($colName);
                     $parts[] = "`_dt`.`{$colName}` {$direction}";
                 }
             }
@@ -402,16 +446,16 @@ class DataTableHandler
     }
 
     /**
-     * Monta LIMIT para paginação
+     * Monta LIMIT para paginação (sempre com teto, inclusive length=-1).
      */
     private function buildPagination(): string
     {
-        $start  = (int) ($this->request['start'] ?? 0);
+        $start  = max(0, (int) ($this->request['start'] ?? 0));
         $length = (int) ($this->request['length'] ?? 10);
 
-        // Se length = -1, retorna todos (sem paginação)
-        if ($length === -1) {
-            return '';
+        // length = -1 ("mostrar tudo") também respeita o teto
+        if ($length < 0 || $length > $this->maxLength) {
+            $length = $this->maxLength;
         }
 
         return $length > 0 ? " LIMIT {$start}, {$length}" : '';
@@ -432,13 +476,13 @@ class DataTableHandler
             }
 
             $stmt->execute();
-            return $stmt->fetchAll();
+            return $this->query->applyColumnTransforms($stmt->fetchAll());
         } catch (\PDOException $e) {
             if ($this->strictMode) {
                 throw $e;
             }
-            // Em modo não-strict, loga e retorna vazio
-            error_log("DataTableHandler rawSelect error: " . $e->getMessage());
+            // Em modo não-strict, loga com contexto e retorna vazio
+            error_log("DataTableHandler rawSelect error: " . $e->getMessage() . " | SQL: " . substr($sql, 0, 500));
             return [];
         }
     }
@@ -464,7 +508,7 @@ class DataTableHandler
             if ($this->strictMode) {
                 throw $e;
             }
-            error_log("DataTableHandler rawCount error: " . $e->getMessage());
+            error_log("DataTableHandler rawCount error: " . $e->getMessage() . " | SQL: " . substr($sql, 0, 500));
             return 0;
         }
     }

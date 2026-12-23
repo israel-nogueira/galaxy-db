@@ -43,18 +43,25 @@ trait QueryBatch
         $queryIndex = count($this->preparedQueries);
         
         foreach ($values as $i => $value) {
+            $value = $this->transformSetValue($columns[$i], $value);
+
+            if ($value instanceof RawValue) {
+                $placeholders[] = $value->sql;
+                continue;
+            }
+
             $placeholder = ":ins_{$queryIndex}_{$i}";
             $placeholders[] = $placeholder;
             $bindings[$placeholder] = $value;
         }
         $valuesStr = implode(', ', $placeholders);
 
-        $sql = "INSERT INTO `{$this->tableClass}` ({$columnsStr}) VALUES ({$valuesStr})";
-        
+        $sql = "INSERT INTO {$this->buildFrom()} ({$columnsStr}) VALUES ({$valuesStr})";
+
         $whereClause = $this->buildWhere();
         if ($whereClause) {
-            $sql = "INSERT INTO `{$this->tableClass}` ({$columnsStr}) SELECT {$valuesStr} FROM DUAL {$whereClause}";
-            $bindings = array_merge($bindings, $this->whereBindings);
+            $sql = "INSERT INTO {$this->buildFrom()} ({$columnsStr}) SELECT {$valuesStr} FROM DUAL {$whereClause}";
+            $bindings = $this->resolveBindings(array_merge($bindings, $this->whereBindings));
         }
 
         $key = $name ?? $queryIndex;
@@ -69,6 +76,7 @@ trait QueryBatch
         $this->InsertVars = [];
         $this->where = null;
         $this->whereBindings = [];
+        $this->bindingColumns = [];
 
         return $this;
     }
@@ -82,10 +90,7 @@ trait QueryBatch
         // Valida colunas
         $this->validateBatchUpdateColumns();
 
-        // Valida se tem WHERE
-        if (empty($this->where)) {
-            throw new Exception("UPDATE sem WHERE não é permitido por segurança");
-        }
+        $this->requireWhere('UPDATE');
 
         $sets = [];
         $bindings = [];
@@ -93,17 +98,25 @@ trait QueryBatch
         $index = 0;
 
         foreach ($this->Insert_Update as $column => $value) {
+            $value = $this->transformSetValue($column, $value);
+
+            if ($value instanceof RawValue) {
+                $sets[] = "`{$column}` = {$value->sql}";
+                $index++;
+                continue;
+            }
+
             $placeholder = ":upd_{$queryIndex}_{$index}";
             $sets[] = "`{$column}` = {$placeholder}";
             $bindings[$placeholder] = $value;
             $index++;
         }
 
-        $sql = "UPDATE `{$this->tableClass}` SET " . implode(', ', $sets);
+        $sql = "UPDATE {$this->buildFrom()} SET " . implode(', ', $sets);
         $sql .= $this->buildWhere();
 
         // Merge bindings do update com os do where
-        $allBindings = array_merge($bindings, $this->whereBindings);
+        $allBindings = $this->resolveBindings(array_merge($bindings, $this->whereBindings));
 
         $key = $name ?? $queryIndex;
         $this->preparedQueries[$key] = [
@@ -116,67 +129,43 @@ trait QueryBatch
         $this->Insert_Update = [];
         $this->where = null;
         $this->whereBindings = [];
+        $this->bindingColumns = [];
 
         return $this;
     }
 
     public function prepare_delete(?string $name = null): self
     {
-        // Valida se tem WHERE
-        if (empty($this->where)) {
-            throw new Exception("DELETE sem WHERE não é permitido por segurança");
-        }
+        $this->requireWhere('DELETE');
 
         $queryIndex = count($this->preparedQueries);
-        $sql = "DELETE FROM `{$this->tableClass}`";
+        $sql = "DELETE FROM {$this->buildFrom()}";
         $sql .= $this->buildWhere();
 
         $key = $name ?? $queryIndex;
         $this->preparedQueries[$key] = [
             'sql' => $sql,
-            'bindings' => $this->whereBindings,
+            'bindings' => $this->resolveBindings($this->whereBindings),
             'type' => 'delete'
         ];
 
         $this->where = null;
         $this->whereBindings = [];
+        $this->bindingColumns = [];
 
         return $this;
     }
 
     public function prepare_select(?string $name = null, ?string $columns = null): self
     {
-        // Prioriza colunas do colum()
-        if (!empty($this->selectColumns)) {
-            $columns = implode(', ', $this->selectColumns);
-        } else {
-            $columns = $columns ?? '*';
-        }
-        
-        if ($columns !== '*') {
-            $columnsParts = array_map('trim', explode(',', $columns));
-            $validatedColumns = [];
-            foreach ($columnsParts as $col) {
-                // Se tem AS (alias), não adiciona backticks
-                if (preg_match('/\s+AS\s+/i', $col)) {
-                    $validatedColumns[] = $col;
-                } elseif ($col === '*' || strpos($col, '.*') !== false) {
-                    // Permite * e TABELA.*
-                    $validatedColumns[] = $col;
-                } else {
-                    // Coluna simples ou com ponto (TABELA.COLUNA)
-                    $validatedColumns[] = $col;
-                }
-            }
-            $columns = implode(', ', $validatedColumns);
-        }
-
+        $columns = $this->buildSelectColumns($columns);
         $distinct = $this->DISTINCT ? 'DISTINCT ' : '';
-        
-        $sql = "SELECT {$distinct}{$columns} FROM {$this->formatTableName($this->tableClass)}";
+
+        $sql = "SELECT {$distinct}{$columns} FROM {$this->buildFrom()}";
         $sql .= $this->buildJoins();
         $sql .= $this->buildWhere();
         $sql .= $this->buildGroupBy();
+        $sql .= $this->buildHaving();
         $sql .= $this->buildOrderBy();
         $sql .= $this->buildLimit();
 
@@ -184,12 +173,13 @@ trait QueryBatch
         $key = $name ?? $queryIndex;
         $this->preparedQueries[$key] = [
             'sql' => $sql,
-            'bindings' => $this->whereBindings,
+            'bindings' => $this->resolveBindings($this->getAllBindings()),
             'type' => 'select',
             'columns' => $columns
         ];
 
-        $this->resetBuilder();
+        // Preserva flags one-shot para os próximos prepares do batch
+        $this->resetBuilder(false);
 
         return $this;
     }
@@ -295,14 +285,34 @@ trait QueryBatch
                             break;
                         
                         case 'select':
-                            $data = $stmt->fetchAll();
+                            $data = $this->applyColumnTransforms($stmt->fetchAll());
                             $results[$queryName] = [
-                                'type' => 'select', 
+                                'type' => 'select',
                                 'data' => $data,
                                 'count' => count($data),
                                 'success' => true
                             ];
                             $this->executedResults[$queryName] = $data;
+                            break;
+
+                        default:
+                            // Statements 'raw' (SHOW, SET, ...): coleta conforme o retorno
+                            if ($stmt->columnCount() > 0) {
+                                $data = $this->applyColumnTransforms($stmt->fetchAll());
+                                $results[$queryName] = [
+                                    'type' => $prepared['type'] ?? 'raw',
+                                    'data' => $data,
+                                    'count' => count($data),
+                                    'success' => true
+                                ];
+                                $this->executedResults[$queryName] = $data;
+                            } else {
+                                $results[$queryName] = [
+                                    'type' => $prepared['type'] ?? 'raw',
+                                    'affected' => $stmt->rowCount(),
+                                    'success' => true
+                                ];
+                            }
                             break;
                     }
                 } catch (PDOException $e) {
@@ -353,6 +363,7 @@ trait QueryBatch
             }
 
             $this->transactionCallbacks = [];
+            $this->consumeOneShotFlags();
 
             // Callback de sucesso
             if ($finalCallback) {
@@ -374,6 +385,7 @@ trait QueryBatch
 
             $this->preparedQueries = [];
             $this->transactionCallbacks = [];
+            $this->consumeOneShotFlags();
 
             throw $e;
         }
@@ -393,6 +405,7 @@ trait QueryBatch
         }
         $this->transactionCallbacks = [];
         $this->batchErrors = [];
+        $this->consumeOneShotFlags();
         return $this;
     }
 

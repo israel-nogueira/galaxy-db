@@ -1,0 +1,189 @@
+# GalaxyDB
+
+> ORM/query builder PHP fluente, multi-banco, com DataTables e segurança por padrão.
+> Pacote: `israel-nogueira/galaxy-db` · Namespace: `IsraelNogueira\galaxyDB`
+> Requisitos: PHP >= 8.1, ext-pdo (ext-openssl só p/ criptografia) · Licença: MIT
+
+## Instalação e conexão
+
+```bash
+composer require israel-nogueira/galaxy-db
+```
+
+```php
+use IsraelNogueira\galaxyDB\Core\GalaxyDB;
+
+// Via array (chaves exatas; também lidas do ambiente quando omitidas)
+$db = new GalaxyDB([
+    'DB_TYPE'     => 'mysql',      // mysql|pgsql|sqlite|oracle|mssql|dblib|sqlsrv|ibase|fbird
+    'DB_HOST'     => 'localhost',
+    'DB_PORT'     => '3306',
+    'DB_DATABASE' => 'meu_banco',
+    'DB_USERNAME' => 'usuario',
+    'DB_PASSWORD' => 'senha',
+    'DB_CHAR'     => 'utf8mb4',
+]);
+
+$db = new GalaxyDB(); // ou tudo via ambiente (DB_TYPE, DB_HOST, ...)
+```
+
+## Modelo mental (leia antes de gerar código)
+
+- `table('nome')` é obrigatório antes de qualquer operação do builder.
+- Leitura retorna **arrays associativos** (`select()` = lista, `first()` = 1 linha ou null).
+- Escrita usa **propriedades dinâmicas** (`$db->coluna = $valor`) + `insert()`/`update()`.
+- `insert()` retorna `int` (id) ou `false`; `update()`/`delete()` retornam `int` (afetados).
+- `update()` e `delete()` **exigem WHERE** — sem ele lançam exceção. Liberação
+  consciente e descartável: `->allowFullTable()->delete()`.
+- Tudo usa prepared statements. SQL literal só via `*Raw`/`command()` com
+  expressões escritas pelo desenvolvedor — **nunca com entrada do usuário**.
+
+## Leitura
+
+```php
+$users = $db->table('users')
+    ->where('status', 'active')      // where(coluna, valor, operador='=')
+    ->where('age', 18, '>=')         // operadores: = != <> < > <= >= LIKE NOT LIKE
+    ->whereIn('department', ['TI', 'RH'])
+    ->whereBetween('salary', 1000, 5000)
+    ->whereLike('name', '%João%')
+    ->whereNull('deleted_at')
+    ->whereNotNull('email')
+    ->orWhere('status', 'pending')
+    ->orderBy('name', 'ASC')         // ASC|DESC (maiúsculas)
+    ->groupBy('department')
+    ->distinct()
+    ->limit(10)                      // LIMIT 10
+    ->limit(10, 20)                  // LIMIT 20,10 — (quantidade, offset)
+    ->select();                      // select('id,name') p/ colunas
+
+$user   = $db->table('users')->find(1);          // por PK (id)
+$user   = $db->table('users')->findOrFail(1);    // lança Exception se ausente
+$first  = $db->table('users')->where('email', $e)->first();
+$total  = $db->table('users')->where('status', 'active')->count();
+$exists = $db->table('users')->where('email', $e)->exists();
+$names  = $db->table('users')->pluck('name');
+$page   = $db->table('users')->paginate(15, 1);  // data,current_page,per_page,total,last_page,from,to
+
+$db->table('users')->chunk(100, function (array $rows) { /* ... */ });
+```
+
+## Escrita
+
+```php
+$db->table('users');
+$db->name  = 'João';
+$db->email = 'joao@email.com';
+$id = $db->insert();
+
+$db->table('users');
+$db->name = 'João Silva';
+$db->where('id', 1);
+$db->update();
+
+$db->table('users')->where('id', 1)->delete();
+$db->table('users')->insertBatch([['name' => 'A'], ['name' => 'B']]);
+```
+
+## SQL literal: `*Raw` e `command()`
+
+```php
+$db->whereRaw('YEAR(created_at) = :ano', [':ano' => 2024]);
+$db->columRaw('COUNT(*) AS total');
+$db->joinRaw('LEFT', 'deps d', 'd.id = u.dep OR d.id IS NULL');
+$db->orderByRaw('RAND()');
+$db->tableRaw('(SELECT id FROM users) AS u');
+
+$db->created_at = $db->command('NOW()');       // valor literal (insert/update)
+$db->total     = $db->command('total + 1');   // incremento atômico
+$rows = $db->table('users')->where('created_at', $db->command('NOW()'))->select();
+```
+
+## Transações
+
+```php
+// Closure: commit/rollback automáticos; exceção desfaz tudo e é relançada
+$userId = $db->transactional(function (GalaxyDB $tx) {
+    $tx->table('users');
+    $tx->name = 'Maria';
+    return $tx->insert();
+}, function ($e) { error_log('Rollback: ' . $e->getMessage()); });
+
+// Manual
+$db->beginTransaction();
+try { /* ... */ $db->commit(); } catch (Exception $e) { $db->rollback(); throw $e; }
+```
+
+## Models estendidos (recomendado p/ regras)
+
+```php
+class User extends GalaxyDB
+{
+    protected string $table = 'users';
+    protected array $columnsBlocked   = ['role', 'token']; // fora do insert/update + ocultas na leitura
+    protected array $columnsEnabled   = [];                // allowlist de escrita (vazia = todas menos bloqueadas)
+    protected array $functionsBlocked = ['SLEEP', 'BENCHMARK'];
+    protected array $functionsEnabled = [];                // allowlist p/ functionVerifyString()
+    protected array $base64Columns    = ['api_token'];     // encode ao gravar, decode ao ler
+    protected array $encryptedColumns = ['cpf'];           // AES-256-GCM (requer GALAXY_CRYPT_KEY)
+    protected ?array $customConnectData = null;            // conn própria (mesclas c/ ambiente)
+}
+```
+
+Regras que o gerador deve respeitar: colunas em `base64`+`crypt` ao mesmo
+tempo = exceção; coluna bloqueada com `base64`/`crypt` = exceção na
+construção (use `strict` p/ ocultar senha gravável); coluna criptografada
+**não pode** ser buscada por valor no `WHERE` (lança exceção — o cifrado
+usa IV aleatório); `strict`
+(`setSecurityLevel('strict')`) oculta sensíveis na leitura sem barrar a
+escrita; `withBlocked()` revela ocultas pontualmente (ex.: login +
+`password_verify`); senha deve usar `password_hash()`, não crypt reversível.
+
+## Stored procedures e functions
+
+```php
+$result = $db->sp_listar_usuarios(1, 'active'); // mágica sp_*
+
+// Com OUT (retorna ['outputs' => [...], 'results' => [...]])
+$sp  = new IsraelNogueira\galaxyDB\StoredProcedures\SPExecutor($db->getConnection());
+$res = $sp->executeWithOutput('minha_proc', [20, 22], ['s' => 'int']);
+```
+
+## DataTables (server-side)
+
+```php
+$response = (new GalaxyDB())
+    ->table('orders')
+    ->where('status', 'pending')
+    ->prepare_dataTable(['order_number', 'customer'], ['order_number', 'total'])
+    ->dataTable(); // responde draw/recordsTotal/recordsFiltered/data (+filter); teto 5000 linhas
+```
+
+## Debug
+
+```php
+$db->setDebug(true);
+$db->getQueryLog();        // bindings vêm REDIGIDOS ([string], [int], ...) por padrão
+$db->debugBindings();      // libera valores crus — só depuração local, NUNCA produção
+$db->getLastQuery();       // último SQL
+$db->getLastInsertId();    // int
+$db->getAffectedRows();    // int
+```
+
+## Armadilhas (não erre nestas)
+
+- `update()`/`delete()` sem `where()` = exceção (de propósito).
+- `where('col')` com 1 argumento = exceção; `where()` antes de `table()` = erro.
+- `limit(10, 20)` = `LIMIT 20,10`, ou seja, (quantidade, offset) — ordem do SQL é inversa.
+- `first()` pode retornar `null`; `insert()` pode retornar `false` (nada p/ inserir).
+- `command()`/`whereRaw()` com entrada do usuário = injeção; só expressões fixas.
+- `transactional()` captura `Exception` (não `Error`) p/ rollback.
+- Instância nova por operação evita reaproveitar valores/WHERE anteriores.
+
+## Documentação completa
+
+- `README.md` — guia com exemplos verificados (instalação → DataTables → debug).
+- `GALAXYDB.md` — manual de referência completo (toda a API + erros comuns).
+- `tests/smoke-mysql.php` — 14 fluxos executáveis contra MySQL real (docker ou
+  `GALAXY_SMOKE_*`); referência viva de uso correto.
+- `LICENSE` — MIT, © 2023 Israel Nogueira (aviso preservado em redistribuições).

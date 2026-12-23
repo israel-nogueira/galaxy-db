@@ -18,8 +18,8 @@
 				"	\\$${1:_}->table(\"${3:TABELAS}\");",
 				"	\\$${1:_}->colum(\"$3_coluna$4\");",
 				"	\\$${1:_}->$3_coluna$5;",
-				"	\\$${1:_}->where('${6:$3_coluna$7}=1');",
-				"	//\\$${1:_}->having('${6:$3_coluna$7}=1');",
+				"	\\$${1:_}->where('${6:$3_coluna$7}', 1);",
+				"	//\\$${1:_}->having('${6:$3_coluna$7}', 1);",
 				"\\$${1:_} = \\$${1:_}->dataTable();		",
 				"if(false===\\$${1:_}){",
 				"	\\$${1:_}->prepare_select('param');",
@@ -78,7 +78,7 @@
 				"	\\$${1:_SELECT} = new ${2:galaxyDB}();",
 				"	\\$${1:_SELECT}->connect();",
 				"	\\$${1:_SELECT}->table(\"${3:TABELAS}\");",
-				"	\\$${1:_SELECT}->where('${4:$3_coluna$5}=1');",
+				"	\\$${1:_SELECT}->where('${4:$3_coluna$5}', 1);",
 				"	\\$${1:_SELECT}->prepare_delete('param');",
 				"	",
 				"	\\$${1:_SELECT}->transaction(function(\\$error) {die(\\system\\lib\\system::ajaxReturn(\\$error,0));});",
@@ -94,7 +94,11 @@
 
 
 	,"Galaxy :: Where": { "scope": "php", "prefix": [ "->where" ],
-		"body": ["->where('${1:clmNm}');",]
+		"body": ["->where('${1:clmNm}', ${2:valor});",]
+	}
+
+	,"Galaxy :: Where Raw": { "scope": "php", "prefix": [ "->whereRaw" ],
+		"body": ["->whereRaw('${1:expressao}');",]
 	}
 
 

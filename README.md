@@ -1,5 +1,9 @@
 # GalaxyDB
 
+[![CI](https://github.com/israel-nogueira/galaxy-db/actions/workflows/ci.yml/badge.svg)](https://github.com/israel-nogueira/galaxy-db/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PHP](https://img.shields.io/badge/PHP-%3E%3D%208.1-777BB4.svg)](composer.json)
+
 ORM PHP moderno, type-safe e com suporte nativo a jQuery DataTables.
 
 ## Características
@@ -16,7 +20,7 @@ ORM PHP moderno, type-safe e com suporte nativo a jQuery DataTables.
 ## Instalação
 
 ```bash
-composer require israelnogueira/galaxydb
+composer require israel-nogueira/galaxy-db
 ```
 
 ## Uso Básico
@@ -40,10 +44,11 @@ $db->name = 'João';
 $db->email = 'joao@email.com';
 $userId = $db->insert();
 
-// Update
-$db->table('users')
-   ->where('id', 1)
-   ->update(['name' => 'João Silva']);
+// Update (valores via propriedade dinâmica; exige WHERE)
+$db->table('users');
+$db->name = 'João Silva';
+$db->where('id', 1);
+$db->update();
 
 // Delete
 $db->table('users')
@@ -138,6 +143,43 @@ try {
 }
 ```
 
+### Com closure (commit/rollback automáticos)
+
+```php
+$db->transactional(function ($db) {
+    $db->table('users');
+    $db->name = 'João';
+    $db->insert();
+});
+```
+
+Com retorno e tratamento de erro — qualquer exceção dentro do
+closure desfaz tudo (rollback) e é relançada:
+
+```php
+try {
+    $userId = $db->transactional(function ($db) {
+        $db->table('users');
+        $db->name = 'Maria';
+        $db->email = 'maria@email.com';
+        $userId = $db->insert();
+
+        $db->table('logs');
+        $db->action = 'user_created';
+        $db->user_id = $userId;
+        $db->insert();
+
+        return $userId; // valor repassado pelo transactional()
+    }, function ($e) {
+        error_log('Rollback: ' . $e->getMessage());
+    });
+
+    echo "Usuário criado: $userId";
+} catch (Exception $e) {
+    echo 'Falha: ' . $e->getMessage();
+}
+```
+
 ## Batch Insert
 
 ```php
@@ -205,17 +247,27 @@ Quando há requisição DataTables:
     "data": [
         {"id": 1, "name": "João", "email": "joao@example.com"},
         {"id": 2, "name": "Maria", "email": "maria@example.com"}
-    ]
+    ],
+    "filter": {"search": "João", "order": [], "columns": []}
 }
 ```
 
 Quando NÃO há requisição DataTables (fallback):
 ```json
-[
-    {"id": 1, "name": "João", "email": "joao@example.com"},
-    {"id": 2, "name": "Maria", "email": "maria@example.com"}
-]
+{
+    "draw": 1,
+    "recordsTotal": 2,
+    "recordsFiltered": 2,
+    "data": [
+        {"id": 1, "name": "João", "email": "joao@example.com"},
+        {"id": 2, "name": "Maria", "email": "maria@example.com"}
+    ],
+    "filter": null
+}
 ```
+
+Respostas são limitadas a 5000 linhas por padrão, inclusive com
+`length=-1` (5º parâmetro de `prepare_dataTable()` ajusta o teto).
 
 ### HTML Frontend
 
@@ -257,18 +309,93 @@ $(document).ready(function() {
 ## Classes Estendidas
 
 ```php
+use IsraelNogueira\galaxyDB\Core\GalaxyDB;
+
 class User extends GalaxyDB
 {
     protected string $table = 'users';
-    protected array $columnsBlocked = ['password'];
-    
+
+    // Nunca entram via insert/update e saem ocultas na leitura
+    protected array $columnsBlocked = ['role', 'token'];
+
+    // Allowlist opcional: preenchida, SÓ estas entram no insert/update
+    // protected array $columnsEnabled = ['name', 'email', 'status'];
+
+    // Funções SQL vetadas nas expressões verificadas
+    protected array $functionsBlocked = ['SLEEP', 'BENCHMARK', 'LOAD_FILE'];
+
+    // Codificação automática (requer GALAXY_CRYPT_KEY p/ cripto GCM)
+    protected array $base64Columns = ['api_token'];
+    protected array $encryptedColumns = ['cpf'];
+
+    public function __construct(?array $conn = null)
+    {
+        parent::__construct($conn);
+        // Strict: oculta password/cpf/... na leitura + veta funções
+        // sensíveis nas verificações (não barra a escrita)
+        $this->setSecurityLevel('strict');
+    }
+
+    // CREATE: valida colunas, hash na senha (cpf criptografa sozinho)
+    public function create(array $input): int|bool
+    {
+        $data = $this->validateData($input); // 'role'/'token' aqui => exceção
+
+        $data['password'] = password_hash($input['password'], PASSWORD_DEFAULT);
+
+        return $this->set_insert_obj($data)->insert();
+    }
+
+    // UPDATE parcial (WHERE é obrigatório)
+    public function rename(int $id, string $name): int
+    {
+        $this->name = $name;
+        $this->where('id', $id);
+        return $this->update();
+    }
+
+    public function deactivate(int $id): int
+    {
+        $this->status = 'inactive';
+        $this->where('id', $id);
+        return $this->update();
+    }
+
+    // UPDATE em lote com batch + transaction
+    public function deactivateMany(array $ids): array
+    {
+        $this->status = 'inactive';
+        $this->whereIn('id', $ids)->prepare_update('off');
+        $this->transaction(function ($e) { throw new ErrorException($e); });
+        return $this->execQuery();
+    }
+
+    // SELECT com expressão verificada contra functionsBlocked
+    public function countByStatus(): array
+    {
+        $expr = 'COUNT(*) AS total';
+        $this->functionVerifyString($expr); // SLEEP()/BENCHMARK() => exceção
+        return $this->columRaw($expr)->colum('status')->groupBy('status')->select();
+    }
+
+    public function findByEmail(string $email): ?array
+    {
+        return $this->where('email', $email)->first();
+    }
+
+    // Login: password sai oculto em strict => withBlocked revela
+    public function findForLogin(string $email): ?array
+    {
+        return $this->withBlocked()->where('email', $email)->first();
+    }
+
     public function getActive(): array
     {
         return $this->where('status', 'active')
-                    ->where('deleted_at', null, 'IS NULL')
+                    ->whereNull('deleted_at')
                     ->select();
     }
-    
+
     public function getActiveDataTable(): array
     {
         return $this->where('status', 'active')
@@ -279,8 +406,22 @@ class User extends GalaxyDB
 
 // Uso
 $user = new User();
-$activeUsers = $user->getActive();
-$dataTableResponse = $user->getActiveDataTable();
+$id = $user->create($_POST); // 'role' em $_POST => exceção, não vira admin
+$user->rename($id, 'João Silva');
+$user->deactivateMany([1, 2, 3]);
+
+// Leitura já vem sem role/token/password (ocultas); login revela
+$row = (new User())->findForLogin($email);
+$ok = $row && password_verify($senha, $row['password']);
+```
+
+Nível `strict` (opcional): oculta colunas sensíveis (`password`, `token`,
+`cpf`, ...) na leitura e veta funções sensíveis (`SLEEP`, ...) nas
+verificações. Não barra a escrita: hash de senha e CPF continuam
+graváveis normalmente. Defina antes do primeiro uso:
+
+```php
+$user->setSecurityLevel('strict');
 ```
 
 ## Configuração de Conexão
@@ -301,8 +442,7 @@ $db = new GalaxyDB([
 
 ### Via Variáveis de Ambiente
 
-```php
-// .env
+```env
 DB_TYPE=mysql
 DB_HOST=localhost
 DB_PORT=3306
@@ -310,8 +450,9 @@ DB_DATABASE=meu_banco
 DB_USERNAME=usuario
 DB_PASSWORD=senha
 DB_CHAR=utf8mb4
+```
 
-// PHP
+```php
 $db = new GalaxyDB();
 ```
 
@@ -325,6 +466,7 @@ class User extends GalaxyDB
         'DB_TYPE' => 'mysql',
         'DB_HOST' => 'localhost',
         'DB_DATABASE' => 'usuarios_db'
+        // demais chaves (usuário/senha) vêm do ambiente
     ];
 }
 ```
@@ -342,11 +484,51 @@ class User extends GalaxyDB
 
 ```php
 // Query com retorno
-$result = $db->raw('SELECT * FROM users WHERE id = :id', ['id' => 1]);
+$result = $db->raw('SELECT * FROM users WHERE id = :id', [':id' => 1]);
 
 // Query sem retorno (INSERT, UPDATE, DELETE)
-$affected = $db->exec('UPDATE users SET status = :status', ['status' => 'active']);
+$affected = $db->exec('UPDATE users SET status = :status', [':status' => 'active']);
 ```
+
+### SQL explícito no builder (métodos `*Raw`)
+
+Os métodos estruturados validam identificadores. Para expressões SQL
+escritas pelo desenvolvedor, use as variantes `*Raw`:
+
+```php
+$db->whereRaw('YEAR(created_at) = :ano', [':ano' => 2024]);
+$db->columRaw('COUNT(*) AS total');
+$db->joinRaw('LEFT', 'deps d', 'd.id = u.dep OR d.id IS NULL');
+$db->orderByRaw('RAND()');
+$db->tableRaw('(SELECT id FROM users) AS u');
+```
+
+### Valores raw com `command()`
+
+Para termos nativos do banco em valores (funções, expressões), use
+`command()` — o valor vai literal no SQL, sem binding:
+
+```php
+// NOW() literal no insert
+$db->table('users');
+$db->name = 'João';
+$db->created_at = $db->command('NOW()');
+$db->insert();
+
+// Incremento atômico no update
+$db->table('counters');
+$db->total = $db->command('total + 1');
+$db->where('id', 1);
+$db->update();
+
+// Raw no WHERE (sem binding)
+$rows = $db->table('users')
+    ->where('created_at', $db->command('NOW()'))
+    ->select();
+```
+
+Só com expressões escritas pelo desenvolvedor — nunca com entrada
+do usuário. Vale em `insert`/`update`/`where`/`having` (+ batch).
 
 ## Debug
 
@@ -364,6 +546,14 @@ echo $db->lastInsertId();
 echo $db->affectedRows();
 ```
 
+Por segurança, valores de bindings no `getQueryLog()` vêm redigidos
+(`[string]`, `[int]`, ...) — senhas e PII nunca aparecem em texto puro.
+Para ver os valores reais durante depuração local:
+
+```php
+$db->setDebug(true)->debugBindings(); // NUNCA em produção
+```
+
 ## Stored Procedures
 
 ```php
@@ -371,9 +561,44 @@ echo $db->affectedRows();
 $result = $db->sp_listar_usuarios(1, 'active');
 ```
 
+## Testes
+
+```bash
+composer test
+```
+
+Roda a suite em `tests/` (sem dependências externas e sem banco:
+usa SQL gerado, validações e unidades puras).
+
+### Teste de fumaça (MySQL real)
+
+A suite não executa nada no banco; o fumaça prova os caminhos PDO de
+verdade (transações, procedures com OUT, ida/volta de base64/crypt):
+
+```bash
+docker run --name galaxy-mysql -e MYSQL_ROOT_PASSWORD=rootcode -e MYSQL_DATABASE=galaxy_smoke -p 3306:3306 -d mysql:8.0
+composer smoke
+```
+
+Config via ambiente: `GALAXY_SMOKE_HOST` (127.0.0.1), `GALAXY_SMOKE_PORT`
+(3306), `GALAXY_SMOKE_DB` (galaxy_smoke), `GALAXY_SMOKE_USER` (root),
+`GALAXY_SMOKE_PASS` (rootcode). A tabela e a procedure `smoke_*` são
+criadas e removidas pelo próprio script.
+
+## Requisitos
+
+- PHP >= 8.1
+- ext-pdo
+- ext-openssl (só para `Security\Encryption`)
+
+## Para assistentes de IA
+
+O arquivo [llms.txt](llms.txt) resume a API, as regras e as armadilhas
+da lib num formato feito para consumo por IAs.
+
 ## Licença
 
-MIT
+MIT — ver arquivo [LICENSE](LICENSE).
 
 ## Autor
 

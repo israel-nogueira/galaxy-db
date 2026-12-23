@@ -7,6 +7,7 @@ namespace IsraelNogueira\galaxyDB\Security;
 use IsraelNogueira\galaxyDB\Security\Encryption;
 use IsraelNogueira\galaxyDB\Security\Validator;
 use IsraelNogueira\galaxyDB\Security\ColumnGuard;
+use IsraelNogueira\galaxyDB\Query\RawValue;
 
 /**
  * -------------------------------------------------------------------------
@@ -18,7 +19,7 @@ use IsraelNogueira\galaxyDB\Security\ColumnGuard;
  * 
  * @package IsraelNogueira\galaxyDB\Security
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -39,13 +40,6 @@ trait Security
     protected bool $isEscape = false;
 
     /**
-     * Indica se é comando direto
-     * 
-     * @var bool
-     */
-    protected bool $isCommand = false;
-
-    /**
      * Instância do encriptador
      * 
      * @var Encryption|null
@@ -58,20 +52,6 @@ trait Security
      * @var ColumnGuard|null
      */
     protected ?ColumnGuard $columnGuard = null;
-
-    /**
-     * Colunas preparadas para descriptografia
-     * 
-     * @var array
-     */
-    protected array $prepareDeCrypt = [];
-
-    /**
-     * Indica se deve preparar criptografia
-     * 
-     * @var bool
-     */
-    protected bool $prepareCrypt = false;
 
     /**
      * Nível de segurança (strict, normal, lenient)
@@ -111,14 +91,18 @@ trait Security
     }
 
     /**
-     * Marca como comando direto
-     * 
-     * @return self
+     * Cria um valor SQL explícito (interpolado, não ligado).
+     *
+     * Use para expressões do desenvolvedor (NOW(), `total` + 1):
+     * `$db->created_at = $db->command('NOW()')`. Nunca com entrada
+     * do usuário.
+     *
+     * @param string $expression Expressão SQL (sem ponto-e-vírgula)
+     * @return RawValue
      */
-    public function command(): self
+    public function command(string $expression): RawValue
     {
-        $this->isCommand = true;
-        return $this;
+        return new RawValue($expression);
     }
 
     /**
@@ -151,36 +135,79 @@ trait Security
     }
 
     /**
-     * Obtém instância do guardian de colunas
-     * 
+     * Obtém instância do guardian de colunas.
+     *
+     * O guard reflete APENAS as listas explícitas: sensíveis do modo
+     * strict valem para ocultar leitura e vetar funções, nunca para
+     * barrar escrita (hash de senha e CPF precisam ser gravados).
+     *
      * @return ColumnGuard
      */
     protected function getColumnGuard(): ColumnGuard
     {
         if ($this->columnGuard === null) {
             $this->columnGuard = new ColumnGuard();
-            
+
             // Configura com restrições da model
             if (!empty($this->columnsEnab) || !empty($this->columnsBlock)) {
                 $this->columnGuard
                     ->setAllowedColumns($this->columnsEnab ?? [])
                     ->setBlockedColumns($this->columnsBlock ?? []);
             }
-            
+
             // Configura funções
             if (!empty($this->mysqlFnEnabClass) || !empty($this->mysqlFnBlockClass)) {
                 $this->columnGuard
                     ->setAllowedFunctions($this->mysqlFnEnabClass ?? [])
                     ->setBlockedFunctions($this->mysqlFnBlockClass ?? []);
             }
-            
-            // Habilita bloqueio de colunas sensíveis se nível strict
-            if ($this->securityLevel === 'strict') {
-                $this->columnGuard->enableSensitiveBlock(true);
+        }
+
+        return $this->columnGuard;
+    }
+
+    /**
+     * Colunas ocultadas na leitura: bloqueadas explícitas + sensíveis (strict).
+     * Chaves em minúsculas para casar independente do CASE do driver.
+     *
+     * @return array<string, true>
+     */
+    protected function getHiddenColumns(): array
+    {
+        $hidden = [];
+
+        foreach ($this->columnsBlock as $column) {
+            $name = strtolower(trim((string) $column));
+
+            if ($name !== '') {
+                $hidden[$name] = true;
             }
         }
-        
-        return $this->columnGuard;
+
+        if ($this->securityLevel === 'strict') {
+            foreach (ColumnGuard::SENSITIVE_COLUMNS as $column) {
+                $hidden[strtolower($column)] = true;
+            }
+        }
+
+        return $hidden;
+    }
+
+    /**
+     * Criptografa um valor para escrita (AES-256-GCM).
+     * Requer GALAXY_CRYPT_KEY no ambiente.
+     */
+    protected function cryptValue(string $value): string
+    {
+        return (new Encryption(mode: 'GCM'))->encrypt($value);
+    }
+
+    /**
+     * Descriptografa um valor lido (AES-256-GCM, estrito).
+     */
+    protected function decryptValue(string $value): string
+    {
+        return (new Encryption(mode: 'GCM'))->decrypt($value);
     }
 
     /**
@@ -330,6 +357,15 @@ trait Security
                 return ['function' => '', 'params' => "(NULL)"];
             }
 
+            $sensitive = $this->sensitiveFunctionHit($function);
+
+            if ($sensitive !== null) {
+                if ($strict) {
+                    throw new \Exception("Função sensível bloqueada: {$sensitive}");
+                }
+                return ['function' => '', 'params' => "(NULL)"];
+            }
+
             return ['function' => $function, 'params' => $params];
         }
 
@@ -349,6 +385,15 @@ trait Security
         $guard = $this->getColumnGuard();
 
         if ($guard->validateFunctionExpression($stringColumn, $strict)) {
+            $sensitive = $this->sensitiveFunctionHit($stringColumn);
+
+            if ($sensitive !== null) {
+                if ($strict) {
+                    throw new \Exception("Função sensível bloqueada: {$sensitive}");
+                }
+                return false;
+            }
+
             return $stringColumn;
         }
 
@@ -356,8 +401,31 @@ trait Security
     }
 
     /**
-     * Previne SQL Injection (método legado - mantido por compatibilidade)
-     * 
+     * Detecta função sensível na expressão quando em modo strict.
+     *
+     * @return string|null Nome da função sensível ou null
+     */
+    protected function sensitiveFunctionHit(string $expression): ?string
+    {
+        if ($this->securityLevel !== 'strict') {
+            return null;
+        }
+
+        foreach (Validator::extractSQLFunctions($expression) as $function) {
+            if (in_array(strtoupper($function), ColumnGuard::SENSITIVE_FUNCTIONS, true)) {
+                return $function;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Previne SQL Injection (método legado - mantido por compatibilidade).
+     *
+     * @deprecated Não usar em código novo: prepared statements já neutralizam
+     * valores, e remover caracteres corrompe dado legítimo.
+     *
      * @param string $string String a ser sanitizada
      * @return string String sanitizada
      */
@@ -393,43 +461,38 @@ trait Security
     }
 
     /**
-     * Valida e sanitiza array de dados para insert/update
-     * 
+     * Valida array de dados para insert/update.
+     *
+     * Valida apenas o NOME da coluna (sintaxe + bloqueios do model).
+     * Valores seguem intactos: placeholders neutralizam qualquer conteúdo,
+     * então filtrar valor ligado só corrompe dado legítimo.
+     *
      * @param array $data Dados a serem validados
-     * @param bool $strict Se deve lançar exceção
+     * @param bool $strict Se deve lançar exceção (fora do strict, pula a coluna)
      * @return array Dados validados
-     * @throws Exception Se $strict true e detectar perigo
+     * @throws Exception Se $strict true e alguma coluna for inválida/bloqueada
      */
     public function validateData(array $data, bool $strict = true): array
     {
         $result = [];
-        
+
         foreach ($data as $key => $value) {
+            $column = (string) $key;
+
             // Valida chave (nome da coluna)
-            if (!Validator::isValidColumnName($key)) {
+            if (!Validator::isValidColumnName($column)) {
                 if ($strict) {
-                    throw new \Exception("Nome de coluna inválido: {$key}");
+                    throw new \Exception("Nome de coluna inválido: {$column}");
                 }
                 continue;
             }
 
-            // Valida coluna
-            if (!$this->verifyIndividualColum($key)) {
+            // Valida coluna contra bloqueios do model
+            if (!$this->verifyIndividualColum($column)) {
                 if ($strict) {
-                    throw new \Exception("Coluna bloqueada: {$key}");
+                    throw new \Exception("Coluna bloqueada: {$column}");
                 }
                 continue;
-            }
-
-            // Se for string, sanitiza
-            if (is_string($value)) {
-                // Verifica se contém caracteres perigosos
-                if ($this->securityLevel === 'strict' && !Validator::isSafe($value)) {
-                    if ($strict) {
-                        throw new \Exception("Valor contém caracteres perigosos para a coluna: {$key}");
-                    }
-                    $value = Validator::sanitize($value);
-                }
             }
 
             $result[$key] = $value;
@@ -473,30 +536,30 @@ trait Security
     }
 
     /**
-     * Adiciona colunas à lista de bloqueadas
-     * 
+     * Adiciona colunas à lista de bloqueadas.
+     * Fonte única: atualiza as props (insert/update) e reconstrói o guard.
+     *
      * @param array $columns Colunas a bloquear
      * @return self
      */
     public function blockColumns(array $columns): self
     {
-        $guard = $this->getColumnGuard();
-        $current = $guard->getBlockedColumns();
-        $guard->setBlockedColumns(array_merge($current, $columns));
+        $this->columnsBlock = array_values(array_unique(array_merge($this->columnsBlock, $columns)));
+        $this->columnGuard = null;
         return $this;
     }
 
     /**
-     * Adiciona colunas à lista de permitidas
-     * 
+     * Adiciona colunas à lista de permitidas.
+     * Fonte única: atualiza as props (insert/update) e reconstrói o guard.
+     *
      * @param array $columns Colunas a permitir
      * @return self
      */
     public function allowColumns(array $columns): self
     {
-        $guard = $this->getColumnGuard();
-        $current = $guard->getAllowedColumns();
-        $guard->setAllowedColumns(array_merge($current, $columns));
+        $this->columnsEnab = array_values(array_unique(array_merge($this->columnsEnab, $columns)));
+        $this->columnGuard = null;
         return $this;
     }
 }

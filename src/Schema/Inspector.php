@@ -16,7 +16,7 @@ use PDO;
  * 
  * @package IsraelNogueira\galaxyDB\Schema
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -61,7 +61,7 @@ class Inspector
      * @param string $schema Schema específico (opcional)
      * @return array Lista de nomes de tabelas
      */
-    public function getTables(string $schema = null): array
+    public function getTables(?string $schema = null): array
     {
         $cacheKey = 'tables_' . ($schema ?? 'default');
         
@@ -216,7 +216,7 @@ class Inspector
      * @param string $schema Schema específico (opcional)
      * @return array Lista de procedures
      */
-    public function getProcedures(string $schema = null): array
+    public function getProcedures(?string $schema = null): array
     {
         $cacheKey = 'procedures_' . ($schema ?? 'default');
         
@@ -259,7 +259,7 @@ class Inspector
      * @param string $schema Schema específico (opcional)
      * @return array Lista de functions
      */
-    public function getFunctions(string $schema = null): array
+    public function getFunctions(?string $schema = null): array
     {
         $cacheKey = 'functions_' . ($schema ?? 'default');
         
@@ -302,7 +302,7 @@ class Inspector
      * @param string $schema Schema específico (opcional)
      * @return array Lista de triggers
      */
-    public function getTriggers(string $schema = null): array
+    public function getTriggers(?string $schema = null): array
     {
         $cacheKey = 'triggers_' . ($schema ?? 'default');
         

@@ -18,7 +18,7 @@ use Exception;
  * 
  * @package IsraelNogueira\galaxyDB\Backup
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */

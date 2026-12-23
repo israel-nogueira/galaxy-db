@@ -23,13 +23,15 @@ trait DataTableTrait
      * @param array|null $orderableColumns  Colunas ordenáveis  (null = usa searchable)
      * @param bool $useCache Se deve usar cache
      * @param int $cacheTTL Tempo de vida do cache em segundos
+     * @param int $maxLength Teto de registros por resposta (vale até para length=-1)
      * @return self
      */
     public function prepare_dataTable(
         ?array $searchableColumns = null,
         ?array $orderableColumns = null,
         bool $useCache = false,
-        int $cacheTTL = 60
+        int $cacheTTL = 60,
+        int $maxLength = DataTableHandler::DEFAULT_MAX_LENGTH
     ): self {
         $request = $this->detectDataTableRequest();
 
@@ -48,7 +50,8 @@ trait DataTableTrait
 
         $this->dataTableHandler = DataTableHandler::create($this, $request)
             ->setSearchableColumns($searchableColumns)
-            ->setOrderableColumns($orderableColumns ?? $searchableColumns);
+            ->setOrderableColumns($orderableColumns ?? $searchableColumns)
+            ->setMaxLength($maxLength);
 
         return $this;
     }
@@ -60,7 +63,7 @@ trait DataTableTrait
      * @param bool $useCache Se deve usar cache (sobrescreve configuração)
      * @return array
      */
-    public function dataTable(bool $useCache = null): array
+    public function dataTable(?bool $useCache = null): array
     {
         if (!$this->isDataTableMode || $this->dataTableHandler === null) {
             $data = $this->select();
@@ -263,7 +266,7 @@ trait DataTableTrait
      * @return array
      * @throws \Exception
      */
-    public function safeDataTable(bool $useCache = null): array
+    public function safeDataTable(?bool $useCache = null): array
     {
         try {
             return $this->dataTable($useCache);

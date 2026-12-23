@@ -17,7 +17,7 @@ use Exception;
  * 
  * @package IsraelNogueira\galaxyDB\StoredProcedures
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -44,6 +44,12 @@ class SPExecutor
     private bool $debug = false;
 
     /**
+     * Quando false (padrão), valores de parâmetros no log de debug são
+     * substituídos por marcadores de tipo. Ver debugBindings().
+     */
+    private bool $logRawBindings = false;
+
+    /**
      * Timeout da execução em segundos
      */
     private ?int $timeout = null;
@@ -65,6 +71,37 @@ class SPExecutor
     }
 
     /**
+     * Banco/schema da CONEXÃO ativa (nunca do ambiente).
+     *
+     * Pergunta ao próprio PDO qual banco está selecionado, para que
+     * procedureExists() e as listagens funcionem com conn via array,
+     * customConnectData ou múltiplos bancos. Drivers sem consulta
+     * conhecida mantêm o fallback legado (getenv DB_DATABASE).
+     *
+     * @return mixed Nome do banco/schema ou false quando desconhecido
+     */
+    private function currentSchema(): mixed
+    {
+        $sql = match ($this->driver) {
+            'mysql', 'mysqli' => 'SELECT DATABASE()',
+            'sqlsrv', 'dblib' => 'SELECT DB_NAME()',
+            default => null,
+        };
+
+        if ($sql !== null) {
+            $stmt = $this->connection->query($sql);
+            if ($stmt !== false) {
+                $name = $stmt->fetchColumn();
+                if (is_string($name) && $name !== '') {
+                    return $name;
+                }
+            }
+        }
+
+        return getenv('DB_DATABASE');
+    }
+
+    /**
      * Executa Stored Procedure
      * 
      * @param string $name Nome da procedure
@@ -76,7 +113,7 @@ class SPExecutor
     public function execute(string $name, array $params = [], bool $fetchAll = true): mixed
     {
         // Valida nome da procedure
-        $name = $this->validateProcedureName($name);
+        $name = self::validateName($name);
         
         // Verifica se a procedure existe
         if (!$this->procedureExists($name)) {
@@ -150,7 +187,7 @@ class SPExecutor
             return $fetchAll ? $results : ($results[0] ?? []);
 
         } catch (\PDOException $e) {
-            throw new Exception("Erro ao executar SP {$name}: " . $e->getMessage());
+            throw new Exception("Erro ao executar SP {$name}: " . $e->getMessage(), (int) $e->getCode(), $e);
         }
     }
 
@@ -171,7 +208,7 @@ class SPExecutor
         bool $fetchAll = true
     ): array {
         // Valida nome da procedure
-        $name = $this->validateProcedureName($name);
+        $name = self::validateName($name);
 
         // Verifica se a procedure existe
         if (!$this->procedureExists($name)) {
@@ -247,17 +284,12 @@ class SPExecutor
             }
 
             $stmt = $this->connection->prepare($sql);
-            
-            // Bind dos parâmetros IN
+
+            // Bind dos parâmetros IN. As variáveis de sessão (@out_N) não são
+            // placeholders e não levam bind: são lidas via SELECT após o CALL.
             $paramIndex = 1;
             foreach ($inParams as $value) {
                 $stmt->bindValue($paramIndex, $value, $this->getPDOType($value));
-                $paramIndex++;
-            }
-
-            // Bind dos parâmetros OUT (como strings)
-            foreach ($sessionVars as $var) {
-                $stmt->bindParam($paramIndex, $dummy, PDO::PARAM_STR, 255);
                 $paramIndex++;
             }
 
@@ -290,7 +322,7 @@ class SPExecutor
             ];
 
         } catch (\PDOException $e) {
-            throw new Exception("Erro ao executar SP {$name} com OUT params: " . $e->getMessage());
+            throw new Exception("Erro ao executar SP {$name} com OUT params: " . $e->getMessage(), (int) $e->getCode(), $e);
         }
     }
 
@@ -367,7 +399,7 @@ class SPExecutor
             ];
 
         } catch (\PDOException $e) {
-            throw new Exception("Erro ao executar SP {$name} com OUT params: " . $e->getMessage());
+            throw new Exception("Erro ao executar SP {$name} com OUT params: " . $e->getMessage(), (int) $e->getCode(), $e);
         }
     }
 
@@ -423,7 +455,7 @@ class SPExecutor
             ];
 
         } catch (\PDOException $e) {
-            throw new Exception("Erro ao executar SP {$name}: " . $e->getMessage());
+            throw new Exception("Erro ao executar SP {$name}: " . $e->getMessage(), (int) $e->getCode(), $e);
         }
     }
 
@@ -438,7 +470,7 @@ class SPExecutor
     public function executeFunction(string $name, array $params = []): mixed
     {
         // Valida nome da function
-        $name = $this->validateProcedureName($name);
+        $name = self::validateName($name);
 
         // Verifica se a function existe
         if (!$this->functionExists($name)) {
@@ -465,19 +497,13 @@ class SPExecutor
                 $row = $stmt->fetch(PDO::FETCH_ASSOC);
                 return $row['result'] ?? null;
             } catch (\PDOException $e) {
-                throw new Exception("Erro ao executar function {$name}: " . $e->getMessage());
+                throw new Exception("Erro ao executar function {$name}: " . $e->getMessage(), (int) $e->getCode(), $e);
             }
         }
 
-        // Para MySQL e outros
+        // Para MySQL e outros: placeholders ligados (nunca interpola valor)
         foreach ($params as $value) {
-            if (is_null($value)) {
-                $placeholders[] = 'NULL';
-            } elseif (is_int($value) || is_float($value)) {
-                $placeholders[] = (string) $value;
-            } else {
-                $placeholders[] = $this->connection->quote((string) $value);
-            }
+            $placeholders[] = '?';
         }
 
         $sql = "SELECT {$name}(" . implode(', ', $placeholders) . ") as result";
@@ -492,13 +518,19 @@ class SPExecutor
                 $this->applyTimeout($this->timeout);
             }
 
-            $stmt = $this->connection->query($sql);
+            $stmt = $this->connection->prepare($sql);
+
+            foreach ($params as $index => $value) {
+                $stmt->bindValue($index + 1, $value, $this->getPDOType($value));
+            }
+
+            $stmt->execute();
             $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
             return $row['result'] ?? null;
 
         } catch (\PDOException $e) {
-            throw new Exception("Erro ao executar function {$name}: " . $e->getMessage());
+            throw new Exception("Erro ao executar function {$name}: " . $e->getMessage(), (int) $e->getCode(), $e);
         }
     }
 
@@ -516,7 +548,7 @@ class SPExecutor
             return $this->procedureCache[$cacheKey];
         }
 
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         // Query diferente para PostgreSQL
         if ($this->driver === 'pgsql') {
@@ -567,7 +599,7 @@ class SPExecutor
             return $this->procedureCache[$cacheKey];
         }
 
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         // Query diferente para PostgreSQL
         if ($this->driver === 'pgsql') {
@@ -619,7 +651,7 @@ class SPExecutor
             return $this->procedureCache[$cacheKey];
         }
 
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         if ($this->driver === 'pgsql') {
             $sql = "
@@ -675,7 +707,7 @@ class SPExecutor
             return $this->procedureCache[$cacheKey];
         }
 
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         if ($this->driver === 'pgsql') {
             // PostgreSQL - parâmetros estão em pg_proc
@@ -755,6 +787,50 @@ class SPExecutor
     }
 
     /**
+     * Libera valores reais dos parâmetros no log de debug (padrão: redigidos).
+     *
+     * ATENÇÃO: com isto ligado, senhas e dados pessoais aparecem em texto
+     * puro no error_log. Use só em depuração local, nunca em produção.
+     *
+     * @param bool $enable
+     * @return self
+     */
+    public function debugBindings(bool $enable = true): self
+    {
+        $this->logRawBindings = $enable;
+        return $this;
+    }
+
+    /**
+     * Substitui valores de parâmetros por marcadores de tipo.
+     *
+     * @param array $params
+     * @return array
+     */
+    private function redactParams(array $params): array
+    {
+        if ($this->logRawBindings) {
+            return $params;
+        }
+
+        $redacted = [];
+        foreach ($params as $key => $value) {
+            $redacted[$key] = match (true) {
+                is_null($value) => '[null]',
+                is_bool($value) => '[bool]',
+                is_int($value) => '[int]',
+                is_float($value) => '[float]',
+                is_string($value) => '[string]',
+                is_array($value) => '[array]',
+                is_object($value) => '[object:' . $value::class . ']',
+                default => '[redacted]',
+            };
+        }
+
+        return $redacted;
+    }
+
+    /**
      * Define timeout da execução
      * 
      * @param int|null $seconds Timeout em segundos
@@ -778,22 +854,22 @@ class SPExecutor
     }
 
     /**
-     * Valida nome da procedure
-     * 
+     * Valida nome de procedure/function: "nome" ou "schema.nome".
+     * Rejeita em vez de mutilar: nome "limpo" poderia chamar outra rotina.
+     *
      * @param string $name
-     * @return string
+     * @return string Nome validado
      * @throws Exception Se nome inválido
      */
-    private function validateProcedureName(string $name): string
+    public static function validateName(string $name): string
     {
-        // Remove caracteres inválidos
-        $cleanName = preg_replace('/[^a-zA-Z0-9_]/', '', $name);
-        
-        if (empty($cleanName)) {
+        $name = trim($name);
+
+        if (!preg_match('/^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)?$/', $name)) {
             throw new Exception("Nome de procedure inválido: {$name}");
         }
-        
-        return $cleanName;
+
+        return $name;
     }
 
     /**
@@ -843,7 +919,7 @@ class SPExecutor
             "[%s] SP Executor: %s | Params: %s\n",
             date('Y-m-d H:i:s'),
             $sql,
-            json_encode($params)
+            json_encode($this->redactParams($params))
         );
         error_log($log);
     }
@@ -875,9 +951,9 @@ class SPExecutor
      * @param string $pattern Filtro opcional (LIKE)
      * @return array Lista de procedures
      */
-    public function listProcedures(string $pattern = null): array
+    public function listProcedures(?string $pattern = null): array
     {
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         if ($this->driver === 'pgsql') {
             $sql = "
@@ -935,9 +1011,9 @@ class SPExecutor
      * @param string $pattern Filtro opcional (LIKE)
      * @return array Lista de functions
      */
-    public function listFunctions(string $pattern = null): array
+    public function listFunctions(?string $pattern = null): array
     {
-        $database = getEnv('DB_DATABASE');
+        $database = $this->currentSchema();
 
         if ($this->driver === 'pgsql') {
             $sql = "

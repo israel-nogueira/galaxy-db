@@ -19,7 +19,7 @@ use IsraelNogueira\galaxyDB\Backup\Dump;
  * 
  * @package IsraelNogueira\galaxyDB\Schema
  * @author Israel Nogueira <israel@feats.com>
- * @license GPL-3.0-or-later
+ * @license MIT
  * @copyright 2023 Israel Nogueira
  * -------------------------------------------------------------------------
  */
@@ -183,7 +183,7 @@ trait GeneralBase
      * @param string $schema Schema específico (opcional)
      * @return array Lista de procedures
      */
-    public function showProcedures(string $schema = null): array
+    public function showProcedures(?string $schema = null): array
     {
         $inspector = $this->getInspector();
         return $inspector->getProcedures($schema);
@@ -195,7 +195,7 @@ trait GeneralBase
      * @param string $schema Schema específico (opcional)
      * @return array Lista de functions
      */
-    public function showFunctions(string $schema = null): array
+    public function showFunctions(?string $schema = null): array
     {
         $inspector = $this->getInspector();
         return $inspector->getFunctions($schema);
@@ -207,7 +207,7 @@ trait GeneralBase
      * @param string $schema Schema específico (opcional)
      * @return array Lista de triggers
      */
-    public function showTriggers(string $schema = null): array
+    public function showTriggers(?string $schema = null): array
     {
         $inspector = $this->getInspector();
         return $inspector->getTriggers($schema);
@@ -219,7 +219,7 @@ trait GeneralBase
      * @param string $schema Schema específico (opcional)
      * @return array Lista de nomes de tabelas
      */
-    public function showDBTables(string $schema = null): array
+    public function showDBTables(?string $schema = null): array
     {
         $inspector = $this->getInspector();
         return $inspector->getTables($schema);
@@ -288,18 +288,6 @@ trait GeneralBase
     }
 
     /**
-     * Verifica se uma tabela existe (alias)
-     * 
-     * @param string $table Nome da tabela
-     * @return bool
-     */
-    public function tableExists(string $table): bool
-    {
-        $inspector = $this->getInspector();
-        return $inspector->tableExists($table);
-    }
-
-    /**
      * Verifica se uma coluna existe (alias)
      * 
      * @param string $table Nome da tabela
@@ -352,7 +340,7 @@ trait GeneralBase
      * @param string $schema Schema específico (opcional)
      * @return array
      */
-    public function showViews(string $schema = null): array
+    public function showViews(?string $schema = null): array
     {
         $database = $schema ?? getEnv('DB_DATABASE');
         $driver = $this->connection->getAttribute(PDO::ATTR_DRIVER_NAME);

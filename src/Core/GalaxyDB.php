@@ -35,10 +35,13 @@ class GalaxyDB implements DatabaseInterface
     protected ?array $customConnectData = null;
     public static ?string $dbaseType = null;
     protected ?string $tableClass = null;
+    protected bool $tableIsRaw = false;
     protected array $columnsBlock = [];
     protected array $columnsEnab = [];
     protected array $mysqlFnBlockClass = [];
     protected array $mysqlFnEnabClass = [];
+    protected array $base64Cols = [];
+    protected array $cryptCols = [];
     protected array $_last_id = [];
     protected array $_num_rows = [];
     protected string $query = '';
@@ -53,9 +56,20 @@ class GalaxyDB implements DatabaseInterface
     private array $queryLog = [];
 
     /**
+     * Quando false (padrão), valores de bindings no queryLog são
+     * substituídos por marcadores de tipo. Ver debugBindings().
+     */
+    private bool $logRawBindings = false;
+
+    /**
      * Tempo de execução da última query
      */
     private ?float $lastQueryTime = null;
+
+    /**
+     * Teto de entradas do cache de resultados (evita crescimento sem limite).
+     */
+    public const MAX_RESULT_CACHE = 500;
 
     /**
      * Cache de resultados
@@ -78,6 +92,8 @@ class GalaxyDB implements DatabaseInterface
         }
 
         $this->connection = $this->connect($conn ?? []);
+        $type = ($conn ?? [])['DB_TYPE'] ?? getenv('DB_TYPE');
+        $this->driverName = is_string($type) && $type !== '' ? $type : null;
         $this->initialized = true;
     }
 
@@ -120,7 +136,49 @@ class GalaxyDB implements DatabaseInterface
             $this->mysqlFnBlockClass = $this->getExtendedProperty('functionsBlocked', []);
             $this->mysqlFnEnabClass = $this->getExtendedProperty('functionsEnabled', []);
             $this->customConnectData = $this->getExtendedProperty('customConnectData', []);
+            $this->base64Cols = $this->normalizeColumnList(
+                $this->getExtendedProperty('base64Columns', [])
+            );
+            $this->cryptCols = $this->normalizeColumnList(
+                $this->getExtendedProperty('encryptedColumns', [])
+            );
+
+            $both = array_intersect($this->base64Cols, $this->cryptCols);
+
+            if ($both !== []) {
+                throw new RuntimeException(
+                    'Coluna(s) em base64 e crypt ao mesmo tempo: ' . implode(', ', $both)
+                );
+            }
+
+            $blocked = $this->normalizeColumnList($this->columnsBlock);
+            $clash = array_intersect($blocked, array_merge($this->base64Cols, $this->cryptCols));
+
+            if ($clash !== []) {
+                throw new RuntimeException(
+                    'Coluna(s) bloqueadas e com base64/crypt ao mesmo tempo: ' . implode(', ', $clash)
+                );
+            }
         }
+    }
+
+    /**
+     * Normaliza lista de colunas do model (minúsculas, sem espaços).
+     * O casamento é case-insensitive por causa do CASE dos drivers.
+     */
+    private function normalizeColumnList(mixed $list): array
+    {
+        $names = [];
+
+        foreach ((array) $list as $column) {
+            $name = strtolower(trim((string) $column));
+
+            if ($name !== '') {
+                $names[] = $name;
+            }
+        }
+
+        return array_values(array_unique($names));
     }
 
     public function getExtendedProperty(string $property, mixed $default = null): mixed
@@ -142,6 +200,7 @@ class GalaxyDB implements DatabaseInterface
 
     protected function executeSP(string $name, array $params): mixed
     {
+        SPExecutor::validateName($name);
         $executor = new SPExecutor($this->connection);
         return $executor->execute($name, $params);
     }
@@ -154,6 +213,48 @@ class GalaxyDB implements DatabaseInterface
     {
         $this->debug = $debug;
         return $this;
+    }
+
+    /**
+     * Libera valores reais dos bindings no queryLog (padrão: redigidos).
+     *
+     * ATENÇÃO: com isto ligado, senhas e dados pessoais aparecem em texto
+     * puro no getQueryLog(). Use só em depuração local, nunca em produção.
+     */
+    public function debugBindings(bool $enable = true): self
+    {
+        $this->logRawBindings = $enable;
+        return $this;
+    }
+
+    /**
+     * Substitui valores de bindings por marcadores de tipo.
+     *
+     * Os placeholders são opacos (:upd_3 não diz a coluna), então não há
+     * heurística de nome capaz de separar segredo de dado comum: por
+     * padrão redige tudo, preservando só chaves e tipos para debug.
+     */
+    private function redactBindings(array $bindings): array
+    {
+        if ($this->logRawBindings) {
+            return $bindings;
+        }
+
+        $redacted = [];
+        foreach ($bindings as $key => $value) {
+            $redacted[$key] = match (true) {
+                is_null($value) => '[null]',
+                is_bool($value) => '[bool]',
+                is_int($value) => '[int]',
+                is_float($value) => '[float]',
+                is_string($value) => '[string]',
+                is_array($value) => '[array]',
+                is_object($value) => '[object:' . $value::class . ']',
+                default => '[redacted]',
+            };
+        }
+
+        return $redacted;
     }
 
     public function raw(string $sql, array $bindings = []): array|bool
@@ -174,9 +275,10 @@ class GalaxyDB implements DatabaseInterface
     public function findOrFail(mixed $id, string $primaryKey = 'id'): array
     {
         $result = $this->find($id, $primaryKey);
-        
+
         if ($result === null) {
-            throw new Exception("Registro não encontrado com {$primaryKey} = {$id}");
+            $label = is_scalar($id) ? (string) $id : get_debug_type($id);
+            throw new Exception("Registro não encontrado com {$primaryKey} = {$label}");
         }
 
         return $result;
@@ -191,21 +293,32 @@ class GalaxyDB implements DatabaseInterface
 
     public function chunk(int $size, callable $callback): void
     {
+        if ($size < 1) {
+            throw new Exception("Tamanho do chunk deve ser ao menos 1.");
+        }
+
+        // O select() consome o builder: restaura os filtros a cada página.
+        $snapshot = $this->snapshotBuilder();
         $offset = 0;
-        
-        do {
-            $results = $this->limit($size, $offset)->select();
-            
-            if (empty($results)) {
-                break;
-            }
 
-            if ($callback($results) === false) {
-                break;
-            }
+        try {
+            do {
+                $this->restoreBuilder($snapshot);
+                $results = $this->limit($size, $offset)->select();
 
-            $offset += $size;
-        } while (count($results) === $size);
+                if (empty($results)) {
+                    break;
+                }
+
+                if ($callback($results) === false) {
+                    break;
+                }
+
+                $offset += $size;
+            } while (count($results) === $size);
+        } finally {
+            $this->restoreBuilder($snapshot);
+        }
     }
 
     public function getConnection(): PDO
@@ -230,12 +343,10 @@ class GalaxyDB implements DatabaseInterface
 
     public function toSql(): string
     {
-        $columns = !empty($this->selectColumns) 
-            ? implode(', ', $this->selectColumns) 
-            : '*';
+        $columns = $this->buildSelectColumns();
 
         $distinct = $this->DISTINCT ? 'DISTINCT ' : '';
-        $sql = "SELECT {$distinct}{$columns} FROM {$this->formatTableName($this->tableClass)}";
+        $sql = "SELECT {$distinct}{$columns} FROM {$this->buildFrom()}";
         $sql .= $this->buildJoins();
         $sql .= $this->buildWhere();
         $sql .= $this->buildGroupBy();
@@ -307,7 +418,7 @@ class GalaxyDB implements DatabaseInterface
             if ($this->debug) {
                 $this->queryLog[] = [
                     'sql' => $sql,
-                    'bindings' => $bindings,
+                    'bindings' => $this->redactBindings($bindings),
                     'time' => $this->lastQueryTime,
                     'timestamp' => date('Y-m-d H:i:s')
                 ];
@@ -325,7 +436,7 @@ class GalaxyDB implements DatabaseInterface
         if ($this->debug) {
             $this->queryLog[] = [
                 'sql' => $sql,
-                'bindings' => $bindings,
+                'bindings' => $this->redactBindings($bindings),
                 'time' => microtime(true),
                 'timestamp' => date('Y-m-d H:i:s')
             ];
@@ -362,15 +473,28 @@ class GalaxyDB implements DatabaseInterface
         }
 
         $result = $this->query($sql, $bindings);
-        
+
         if ($result !== false) {
-            $this->resultCache[$cacheKey] = [
-                'data' => $result,
-                'time' => time()
-            ];
+            $this->putResultCache($cacheKey, $result);
         }
 
         return $result;
+    }
+
+    /**
+     * Guarda no cache de resultados, removendo a entrada mais antiga
+     * quando o teto é atingido (FIFO).
+     */
+    protected function putResultCache(string $key, mixed $data): void
+    {
+        if (!isset($this->resultCache[$key]) && count($this->resultCache) >= self::MAX_RESULT_CACHE) {
+            array_shift($this->resultCache);
+        }
+
+        $this->resultCache[$key] = [
+            'data' => $data,
+            'time' => time()
+        ];
     }
 
     public function clearResultCache(): self
@@ -390,11 +514,11 @@ class GalaxyDB implements DatabaseInterface
 
     public function setTable(string $table): self
     {
-        $this->tableClass = $table;
+        $this->table($table);
         return $this;
     }
 
-    public function tableExists(string $table = null): bool
+    public function tableExists(?string $table = null): bool
     {
         $tableName = $table ?? $this->tableClass;
         if ($tableName === null) {
@@ -403,7 +527,7 @@ class GalaxyDB implements DatabaseInterface
         return $this->verify($tableName);
     }
 
-    public function totalCount(string $table = null): int
+    public function totalCount(?string $table = null): int
     {
         $tableName = $table ?? $this->tableClass;
         if ($tableName === null) {
@@ -417,7 +541,7 @@ class GalaxyDB implements DatabaseInterface
     public function forTable(string $table): self
     {
         $clone = clone $this;
-        $clone->tableClass = $table;
+        $clone->table($table);
         $clone->resetBuilder();
         return $clone;
     }
@@ -444,10 +568,16 @@ class GalaxyDB implements DatabaseInterface
         return $this;
     }
 
-    public function transaction(callable $callback, ?callable $errorCallback = null): mixed
+    /**
+     * Executa um callback dentro de transação (commit/rollback automáticos).
+     *
+     * Não confundir com transaction(), que é a API do modo batch
+     * (prepare_* + transaction($errorCallback) + execQuery()).
+     */
+    public function transactional(callable $callback, ?callable $errorCallback = null): mixed
     {
         $this->beginTransaction();
-        
+
         try {
             $result = $callback($this);
             $this->commit();
@@ -467,7 +597,8 @@ class GalaxyDB implements DatabaseInterface
 
     public function getDriver(): ?string
     {
-        return self::$dbaseType;
+        // Driver da própria instância (o estático é legado e compartilhado).
+        return $this->driverName ?? self::$dbaseType;
     }
 
     public function isMySQL(): bool
@@ -552,11 +683,14 @@ class GalaxyDB implements DatabaseInterface
         return $this;
     }
 
+    /**
+     * Limpa todos os caches de leitura (withCache e cachedQuery).
+     * Chamado automaticamente após insert/update/delete/exec.
+     */
     public function clearCache(): self
     {
-        if (method_exists($this, 'clearResultCache')) {
-            $this->clearResultCache();
-        }
+        $this->selectCache = [];
+        $this->clearResultCache();
         return $this;
     }
 }

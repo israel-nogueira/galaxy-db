@@ -14,38 +14,37 @@ trait Actions
      */
     private array $selectCache = [];
     private bool $useCache = false;
-    private int $cacheTTL = 300; // 5 segundos
+    private int $cacheTTL = 300; // 5 minutos
 
     public function select(?string $columns = null): array
     {
-        // Prioriza colunas do colum()
-        if (! empty($this->selectColumns)) {
-            $columns = implode(', ', $this->selectColumns);
-        } else {
-            $columns = $columns ?? '*';
+        return $this->executeSelect($this->buildSelectColumns($columns));
+    }
+
+    /**
+     * SELECT com lista de colunas em SQL explícito (uso do desenvolvedor).
+     */
+    public function selectRaw(string $expression, array $bindings = []): array
+    {
+        $expression = trim($expression);
+
+        if ($expression === '' || str_contains($expression, ';')) {
+            throw new \InvalidArgumentException("Expressão de SELECT inválida.");
         }
 
-        if ($columns !== '*') {
-            $columnsParts     = array_map('trim', explode(',', $columns));
-            $validatedColumns = [];
-            foreach ($columnsParts as $col) {
-                // Se tem AS (alias), não adiciona backticks
-                if (preg_match('/\s+AS\s+/i', $col)) {
-                    $validatedColumns[] = $col;
-                } elseif ($col === '*' || strpos($col, '.*') !== false) {
-                    // Permite * e TABELA.*
-                    $validatedColumns[] = $col;
-                } else {
-                    // Coluna simples ou com ponto (TABELA.COLUNA)
-                    $validatedColumns[] = $col;
-                }
-            }
-            $columns = implode(', ', $validatedColumns);
-        }
+        $this->mergeRawBindings($bindings, 'select');
 
+        return $this->executeSelect($expression);
+    }
+
+    /**
+     * Monta e executa o SELECT com a lista de colunas informada.
+     */
+    protected function executeSelect(string $columns): array
+    {
         $distinct = $this->DISTINCT ? 'DISTINCT ' : '';
 
-        $sql = "SELECT {$distinct}{$columns} FROM {$this->formatTableName($this->tableClass)}";
+        $sql = "SELECT {$distinct}{$columns} FROM {$this->buildFrom()}";
         $sql .= $this->buildJoins();
         $sql .= $this->buildWhere();
         $sql .= $this->buildGroupBy();
@@ -54,9 +53,10 @@ trait Actions
         $sql .= $this->buildLimit();
 
         $this->query = $sql;
+        $bindings = $this->resolveBindings($this->getAllBindings());
 
         // Verifica cache
-        $cacheKey = md5($sql . serialize($this->whereBindings));
+        $cacheKey = md5($sql . serialize($bindings));
         if ($this->useCache && isset($this->selectCache[$cacheKey])) {
             $cache = $this->selectCache[$cacheKey];
             if ((time() - $cache['time']) < $this->cacheTTL) {
@@ -68,16 +68,17 @@ trait Actions
         try {
             $stmt = $this->connection->prepare($sql);
 
-            foreach ($this->whereBindings as $placeholder => $value) {
+            foreach ($bindings as $placeholder => $value) {
                 $stmt->bindValue($placeholder, $value, $this->getPDOType($value));
             }
 
             $stmt->execute();
             $result = $stmt->fetchAll();
+            $result = $this->applyColumnTransforms($result);
             $result = $this->applyJsonDecode($result);
 
             if ($this->debug) {
-                $this->logQuery($sql, $this->whereBindings);
+                $this->logQuery($sql, $bindings);
             }
 
             // Armazena em cache
@@ -107,15 +108,6 @@ trait Actions
         return $this;
     }
 
-    /**
-     * Limpa cache de consultas
-     */
-    public function clearCache(): self
-    {
-        $this->selectCache = [];
-        return $this;
-    }
-
     public function first(?string $columns = null): ?array
     {
         $this->limit(1);
@@ -124,25 +116,38 @@ trait Actions
         return $result[0] ?? null;
     }
 
+    public function firstRaw(string $expression, array $bindings = []): ?array
+    {
+        $this->limit(1);
+        $result = $this->selectRaw($expression, $bindings);
+
+        return $result[0] ?? null;
+    }
+
     public function count(): int
     {
-        $sql = "SELECT COUNT(*) as total FROM {$this->formatTableName($this->tableClass)}";
+        $sql = "SELECT COUNT(*) as total FROM {$this->buildFrom()}";
         $sql .= $this->buildJoins();
         $sql .= $this->buildWhere();
         $sql .= $this->buildGroupBy();
         $sql .= $this->buildHaving();
 
         $this->query  = $sql;
+        $bindings = $this->resolveBindings($this->getAllBindings());
 
         try {
             $stmt = $this->connection->prepare($sql);
 
-            foreach ($this->whereBindings as $placeholder => $value) {
+            foreach ($bindings as $placeholder => $value) {
                 $stmt->bindValue($placeholder, $value, $this->getPDOType($value));
             }
 
             $stmt->execute();
             $result = $stmt->fetch();
+
+            if ($this->debug) {
+                $this->logQuery($sql, $bindings);
+            }
 
             $this->resetBuilder();
 
@@ -170,13 +175,20 @@ trait Actions
         $placeholders = [];
         $bindings     = [];
         foreach ($values as $i => $value) {
+            $value = $this->transformSetValue($columns[$i], $value);
+
+            if ($value instanceof RawValue) {
+                $placeholders[] = $value->sql;
+                continue;
+            }
+
             $placeholder            = ":ins_{$i}";
             $placeholders[]         = $placeholder;
             $bindings[$placeholder] = $value;
         }
         $valuesStr = implode(', ', $placeholders);
 
-        $sql = "INSERT INTO {$this->formatTableName($this->tableClass)} ({$columnsStr}) VALUES ({$valuesStr})";
+        $sql = "INSERT INTO {$this->buildFrom()} ({$columnsStr}) VALUES ({$valuesStr})";
 
         $this->query = $sql;
 
@@ -258,24 +270,32 @@ trait Actions
         $valueSets = [];
         $bindings  = [];
         $rowIndex  = 0;
-        $maxBatchSize = 1000; // Limite para evitar timeout
 
         foreach ($data as $row) {
-            if ($rowIndex >= $maxBatchSize) {
-                throw new \Exception("Batch excede o limite de {$maxBatchSize} registros");
+            if ($rowIndex >= $this->maxBatchSize) {
+                throw new \Exception("Batch excede o limite de {$this->maxBatchSize} registros");
             }
 
             $placeholders = [];
             foreach ($columns as $colIndex => $column) {
+                $value = $this->transformSetValue($column, $row[$column] ?? null);
+
+                if ($value instanceof RawValue) {
+                    $placeholders[] = $value->sql;
+                    continue;
+                }
+
                 $placeholder            = ":batch_{$rowIndex}_{$colIndex}";
                 $placeholders[]         = $placeholder;
-                $bindings[$placeholder] = $row[$column] ?? null;
+                $bindings[$placeholder] = $value;
             }
             $valueSets[] = '(' . implode(', ', $placeholders) . ')';
             $rowIndex++;
         }
 
-        $sql = "INSERT INTO {$this->formatTableName($this->tableClass)} ({$columnsStr}) VALUES " . implode(', ', $valueSets);
+        $sql = "INSERT INTO {$this->buildFrom()} ({$columnsStr}) VALUES " . implode(', ', $valueSets);
+
+        $this->query = $sql;
 
         try {
             $stmt = $this->connection->prepare($sql);
@@ -302,6 +322,8 @@ trait Actions
 
     public function update(): int
     {
+        $this->requireWhere('UPDATE');
+
         if (empty($this->Insert_Update)) {
             return 0;
         }
@@ -314,13 +336,21 @@ trait Actions
         $index    = 0;
 
         foreach ($this->Insert_Update as $column => $value) {
+            $value = $this->transformSetValue($column, $value);
+
+            if ($value instanceof RawValue) {
+                $sets[] = "`{$column}` = {$value->sql}";
+                $index++;
+                continue;
+            }
+
             $placeholder            = ":upd_{$index}";
             $sets[]                 = "`{$column}` = {$placeholder}";
             $bindings[$placeholder] = $value;
             $index++;
         }
 
-        $sql = "UPDATE {$this->formatTableName($this->tableClass)} SET " . implode(', ', $sets);
+        $sql = "UPDATE {$this->buildFrom()} SET " . implode(', ', $sets);
         $sql .= $this->buildWhere();
 
         $this->query = $sql;
@@ -328,11 +358,13 @@ trait Actions
         try {
             $stmt = $this->connection->prepare($sql);
 
+            $whereBindings = $this->resolveBindings($this->whereBindings);
+
             foreach ($bindings as $placeholder => $value) {
                 $stmt->bindValue($placeholder, $value, $this->getPDOType($value));
             }
 
-            foreach ($this->whereBindings as $placeholder => $value) {
+            foreach ($whereBindings as $placeholder => $value) {
                 $stmt->bindValue($placeholder, $value, $this->getPDOType($value));
             }
 
@@ -342,7 +374,7 @@ trait Actions
             $this->_num_rows[] = $affected;
 
             if ($this->debug) {
-                $this->logQuery($sql, array_merge($bindings, $this->whereBindings));
+                $this->logQuery($sql, array_merge($bindings, $whereBindings));
             }
 
             $this->resetBuilder();
@@ -391,15 +423,18 @@ trait Actions
 
     public function delete(): int
     {
-        $sql = "DELETE FROM {$this->formatTableName($this->tableClass)}";
+        $this->requireWhere('DELETE');
+
+        $sql = "DELETE FROM {$this->buildFrom()}";
         $sql .= $this->buildWhere();
 
         $this->query  = $sql;
 
         try {
             $stmt = $this->connection->prepare($sql);
+            $whereBindings = $this->resolveBindings($this->whereBindings);
 
-            foreach ($this->whereBindings as $placeholder => $value) {
+            foreach ($whereBindings as $placeholder => $value) {
                 $stmt->bindValue($placeholder, $value, $this->getPDOType($value));
             }
 
@@ -409,7 +444,7 @@ trait Actions
             $this->_num_rows[] = $affected;
 
             if ($this->debug) {
-                $this->logQuery($sql, $this->whereBindings);
+                $this->logQuery($sql, $whereBindings);
             }
 
             $this->resetBuilder();
@@ -485,57 +520,6 @@ trait Actions
         }
     }
 
-    public function lastInsertId(): int
-    {
-        return end($this->_last_id) ?: 0;
-    }
-
-    public function affectedRows(): int
-    {
-        return end($this->_num_rows) ?: 0;
-    }
-
-    public function getLastQuery(): string
-    {
-        if (empty($this->lastBindings)) {
-            return $this->query;
-        }
-
-        $sql = $this->query;
-        foreach ($this->lastBindings as $placeholder => $value) {
-            if (is_null($value)) {
-                $quoted = 'NULL';
-            } elseif (is_bool($value)) {
-                $quoted = $value ? '1' : '0';
-            } elseif (is_int($value) || is_float($value)) {
-                $quoted = (string) $value;
-            } else {
-                $quoted = "'" . addslashes((string) $value) . "'";
-            }
-            $sql = str_replace((string) $placeholder, $quoted, $sql);
-        }
-        return $sql;
-    }
-
-    public function toSql(): string
-    {
-        // Monta SQL sem executar
-        $columns = ! empty($this->selectColumns)
-            ? implode(', ', $this->selectColumns)
-            : '*';
-
-        $distinct = $this->DISTINCT ? 'DISTINCT ' : '';
-        $sql      = "SELECT {$distinct}{$columns} FROM {$this->formatTableName($this->tableClass)}";
-        $sql      .= $this->buildJoins();
-        $sql      .= $this->buildWhere();
-        $sql      .= $this->buildGroupBy();
-        $sql      .= $this->buildHaving();
-        $sql      .= $this->buildOrderBy();
-        $sql      .= $this->buildLimit();
-
-        return $sql;
-    }
-
     public function beginTransaction(): bool
     {
         return $this->connection->beginTransaction();
@@ -561,20 +545,6 @@ trait Actions
         };
     }
 
-    protected function logQuery(string $sql, array $bindings = []): void
-    {
-        // Implementação básica - sobrescreva conforme necessário
-        if (defined('GALAXY_DEBUG') && GALAXY_DEBUG) {
-            $log = sprintf(
-                "[%s] Query: %s | Bindings: %s\n",
-                date('Y-m-d H:i:s'),
-                $sql,
-                json_encode($bindings)
-            );
-            error_log($log);
-        }
-    }
-
     public function fetch_array(string $name = '0'): array
     {
         if (isset($this->executedResults[$name])) {
@@ -588,21 +558,23 @@ trait Actions
         return $this->first();
     }
 
-    protected function logError(string $error): void
-    {
-        // Implementação básica - sobrescreva conforme necessário
-        error_log("GalaxyDB Error: {$error}");
-    }
-
     /**
-     * Paginação básica
+     * Paginação básica (preserva os filtros do builder entre count e select).
      */
     public function paginate(int $perPage = 15, int $page = 1): array
     {
-        $total = $this->count();
+        $perPage = max(1, $perPage);
+        $snapshot = $this->snapshotBuilder();
+
+        try {
+            $total = $this->count();
+        } finally {
+            $this->restoreBuilder($snapshot);
+        }
+
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = max(1, min($page, $lastPage));
-        
+
         $offset = ($page - 1) * $perPage;
         $data = $this->limit($perPage, $offset)->select();
 

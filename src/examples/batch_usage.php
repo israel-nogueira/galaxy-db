@@ -35,7 +35,7 @@ $users->prepare_insert();
 $users->nome = 'Pedro Costa';
 $users->email = 'pedro@teste.com';
 $users->idade = 28;
-$users->where('NOW() > "2024-01-01 00:00:00"');
+$users->whereRaw('NOW() > "2024-01-01 00:00:00"');
 $users->prepare_insert();
 
 // Define callback de erro para transaction

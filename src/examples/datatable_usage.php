@@ -35,7 +35,7 @@ echo json_encode($response);
 $db = new GalaxyDB();
 $db->table('users')
    ->where('status', 'active')
-   ->where('deleted_at', null, 'IS NULL');
+   ->whereNull('deleted_at');
 
 $response = $db->dataTable($_POST, ['name', 'email', 'phone']);
 

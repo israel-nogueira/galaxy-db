@@ -1,4 +1,6 @@
 vendor/*
+/smoke-test.php
+/index.php
 src/*.psd
 src/snippets-exemplo.gif
 src/topo_README.jpg
