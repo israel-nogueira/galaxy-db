@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint-and-unit:
+    name: Lint + suite (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Lint (src + tests)
+        run: |
+          fail=0
+          for f in $(find src tests -name '*.php'); do
+            php -l "$f" > /dev/null || fail=1
+          done
+          exit $fail
+
+      - name: Suite sem banco
+        run: composer test
+
+  smoke-mysql:
+    name: Fumaca (MySQL real)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootcode
+          MYSQL_DATABASE: galaxy_smoke
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -prootcode"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql
+          coverage: none
+
+      # Os padrões do script (127.0.0.1:3306, galaxy_smoke, root/rootcode)
+      # já casam com o serviço acima; qualquer deriva quebra aqui.
+      - name: Fumaca contra MySQL
+        run: composer smoke

@@ -1,966 +1,605 @@
-<p align="center">
-    <img src="https://raw.githubusercontent.com/israel-nogueira/galaxy-db/main/src/topo_README.jpg" width="650"/>
-</p>
-<p align="center">
-    <a href="#instalação" target="_Self">Instalação</a> |
-    <a href="#configurando-a-base" target="_Self">Config a base</a> |
-    <a href="#snippets-para-vscode" target="_Self">Snippets</a> |
-    <a href="#criando-models" target="_Self">Models</a> |
-    <a href="#exemplos-de-uso" target="_Self">Exemplos de uso</a><br>
-    <a href="#funções-na-model" target="_Self">Functions</a> |
-    <a href="#criptografia" target="_Self">Crypt</a> |
-    <a href="#stored-procedures" target="_Self">Store Procedures</a> |
-    <a href="#rac---registro-de-alterações-de-conteúdo" target="_Self">RAC</a> |
-    <a href="#migrations" target="_Self">Migrations</a> 
-</p>
-<p align="center">
-    <a href="https://packagist.org/packages/israel-nogueira/galaxy-db">
-        <img src="https://poser.pugx.org/israel-nogueira/galaxy-db/v/stable.svg">
-    </a>
-    <a href="https://packagist.org/packages/israel-nogueira/galaxy-db"><img src="https://poser.pugx.org/israel-nogueira/galaxy-db/downloads"></a>
-    <a href="https://packagist.org/packages/israel-nogueira/galaxy-db"><img src="https://poser.pugx.org/israel-nogueira/galaxy-db/license.svg"></a>
-</p>
+# GalaxyDB
 
-Classe para controlar a sua base de dados no PHP com facilidade e segurança.<br/>
+[![CI](https://github.com/israel-nogueira/galaxy-db/actions/workflows/ci.yml/badge.svg)](https://github.com/israel-nogueira/galaxy-db/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PHP](https://img.shields.io/badge/PHP-%3E%3D%208.1-777BB4.svg)](composer.json)
 
-Essa classe dá suporte as seguintes conexões:
+ORM PHP moderno, type-safe e com suporte nativo a jQuery DataTables.
 
-`mysql` `pgsql`
-`sqlite` `ibase`
-`fbird ` `oracle`
-`mssql` `dblib`
-`sqlsrv`
+## Características
+
+- ✅ **Fluent Interface** - Encadeamento de métodos
+- ✅ **Prepared Statements** - Segurança automática
+- ✅ **Multi-Database** - MySQL, PostgreSQL, SQLite, Oracle, MSSQL, Firebird
+- ✅ **Query Builder** - Construtor de queries intuitivo
+- ✅ **DataTables Integration** - Suporte nativo para jQuery DataTables
+- ✅ **Type Safe** - Strict types e validações
+- ✅ **Transaction Support** - Controle transacional
+- ✅ **Connection Pool** - Reutilização de conexões
 
 ## Instalação
 
-Instale via composer.
-
-```plaintext
-    composer require israel-nogueira/galaxy-db
+```bash
+composer require israel-nogueira/galaxy-db
 ```
 
-Acrescente em seu _composer.json_:
+## Uso Básico
 
-```plaintext
-    "scripts": {
-        "galaxy": "php vendor/israel-nogueira/galaxy-db/src/galaxy"
+```php
+use IsraelNogueira\galaxyDB\Core\GalaxyDB;
+
+// Criar instância
+$db = new GalaxyDB();
+
+// Select
+$users = $db->table('users')
+            ->where('status', 'active')
+            ->orderBy('name', 'ASC')
+            ->limit(10)
+            ->select();
+
+// Insert
+$db->table('users');
+$db->name = 'João';
+$db->email = 'joao@email.com';
+$userId = $db->insert();
+
+// Update (valores via propriedade dinâmica; exige WHERE)
+$db->table('users');
+$db->name = 'João Silva';
+$db->where('id', 1);
+$db->update();
+
+// Delete
+$db->table('users')
+   ->where('id', 1)
+   ->delete();
+```
+
+## Query Builder
+
+### Where Clauses
+
+```php
+$db->where('status', 'active');
+$db->where('age', 18, '>=');
+$db->whereIn('department', ['TI', 'RH', 'Vendas']);
+$db->whereBetween('salary', 1000, 5000);
+$db->whereLike('name', '%João%');
+$db->whereNull('deleted_at');
+$db->whereNotNull('email');
+$db->orWhere('status', 'pending');
+```
+
+### Ordering & Grouping
+
+```php
+$db->orderBy('name', 'ASC')
+   ->orderBy('created_at', 'DESC')
+   ->groupBy('department')
+   ->distinct();
+```
+
+### Limits & Pagination
+
+```php
+$db->limit(10);           // LIMIT 10
+$db->limit(10, 20);       // LIMIT 20, 10 (offset, limit)
+```
+
+## Métodos Úteis
+
+```php
+// Encontrar por ID
+$user = $db->table('users')->find(1);
+
+// Encontrar ou falhar
+$user = $db->table('users')->findOrFail(1);
+
+// Primeiro registro
+$user = $db->table('users')
+           ->where('email', 'joao@email.com')
+           ->first();
+
+// Contar registros
+$count = $db->table('users')
+            ->where('status', 'active')
+            ->count();
+
+// Verificar existência
+$exists = $db->table('users')
+             ->where('email', 'joao@email.com')
+             ->exists();
+
+// Pegar apenas uma coluna
+$names = $db->table('users')->pluck('name');
+
+// Processar em chunks
+$db->table('users')->chunk(100, function($users) {
+    foreach ($users as $user) {
+        // Processar usuário
     }
-```
-## GUIA PRÁTICO
-<p align="center">
-    <a href="http://www.youtube.com/watch?feature=player_embedded&v=ih4Q--q-Vng" target="_blank">
-        <img src="https://raw.githubusercontent.com/israel-nogueira/galaxy-db/main/src/player.png?v=2">
-    </a>
-</p>
-
-
-## CONFIGURANDO A BASE
-
-Você pode configuraros dados de conexão via CLI:
-
-- `type`: Sigla do tipo de base *(mysql, pgsql etc)* 
-- `user`: Usuário da base
-- `pass`: Senha 
-- `name`: Nome da base
-- `host ` Porta
-
-Caso falte algum ou todos os dados, o prompt irá lhe pedir.
-
-```plaintext
-  
-   composer run-script galaxy config-connection -- --type= --user= --pass= --name= --host=
-
+});
 ```
 
-Ou criar manualmente um arquivo ```/.env``` na raiz do seu projeto e preencha os dados de conexão de sua base:
-
-```env
-
-    #/.env
-
-    DB_HOST=localhost
-    DB_PORT=3306
-    DB_DATABASE=MyDataBase
-    DB_TYPE=mysql
-    DB_USERNAME=root
-    DB_PASSWORD=
-    DB_CHAR=
-    DB_FLOW=
-    DB_FKEY=
-
-```
-## Snippets para VSCode
-
-Depois que você configurou os dados de conexão, poderá criar um snippets da classe.<br/>
-Sim, essa classe também conta com um script que importa a estrutura da sua base de dados.<br/>
-E monta um snippets com atalhos.
-
-Para criar **ou atualizar** seu snippets, basta executar:
-```plaintext
-
-    composer run-script galaxy update-snippets
-
-```
-
-E Pronto, você e seu VSCode estão prontos para trabalhar de maneira rápida e eficaz.
-![GalaxyDB](https://raw.githubusercontent.com/israel-nogueira/galaxy-db/main/src/snippets-exemplo.gif)
-
-#### Alguns atalhos:
-
-```select```, ```update```, ```insert``` ou ```delete``` retornam a classe completa de CRUD;
-
-```table``` ou ```->table```:<br/>
-Mostra a lista de tabelas disponíveis em sua base de dados;<br/>
-Se tiver ```->``` retorna a função montada ```->table("sua-tabela")```;<br/>
-Caso contrario, retorna apenas o nome da tabela
-
-
-```colum``` ou ```->colum```:<br/>
-Se tiver ```->``` retorna a função montada ```->colum("sua-tabela")```;<br/>
-Caso contrario, retorna apenas o nome da coluna.
-
-Inicialmente ela mostra a lista de tabelas disponíveis em sua base de dados;<br/>
-E na sequencia a lista de colunas daquela tabela selecionada.
-
-```columns``` ou ```tables``` :<br/>
-Você pode retornar uma lista de tabelas ou colunas de sua base de dados
-
-```columns``` ou ```tables``` :<br/>
-Você pode retornar uma lista de tabelas ou colunas de sua base de dados
-
-
-E com tempo vamos incrementando a lista de atalhos.
-
-
-
-## CRIANDO MODELS
-
-Este é o comando para criar suas Models.  
-Cada palavra é um parametro, por exemplo *“usuarios e produtos”* no comando:
-
-```plaintext
-    composer run-script galaxy new-model usuarios produtos
-```
-
-Isso criará automaticamente os seguinte arquivos:
-
-> **/app/models/usuariosModel.php**  
-> **/app/models/produtosModel.php**
-
-
-## PADRÃO DAS MODELS
-
-Basta importar o autoload e o namespace da sua Model e utilizar
+## Transações
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use IsraelNogueira\Models\usuariosModel;
-?>
-```
+$db->beginTransaction();
 
-A _Model_ é o uso da classe abstrata da classe principal.  
-Nela serão cadastrados os parâmetros de uso da classe.
-
-```php
-<?php
-    namespace IsraelNogueira\Models;
-    use IsraelNogueira\galaxyDB\galaxyDB;
-
-    class usuariosModel    extends    galaxyDB    {
-        //  TABELA PADRÃO 
-        protected $table =  'usuarios';
-        //  COLUNAS BLOQUEADAS 
-        protected $columnsBlocked = [];
-        //  COLUNAS PERMITIDAS 
-        protected $columnsEnabled = [];
-        //  FUNÇÕES MYSQL PROIBIDAS 
-        protected $functionsBlocked = [];
-        //  FUNÇÕES MYSQL PERMITIDAS 
-        protected $functionsEnabled = [];
-
-    }
-?>
-```
-
-
-## EXEMPLOS DE USO<br/>
-### Select simples
-
-O exemplo apresenta um `SELECT` básico com um filtro apenas para usuário com `ID=7`.<br/>  
-Uma `array` vazia será retornada caso a consulta não encontre resultados.
-
-```php
-
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new usuariosModel();
-    $users->colum('nome');//unitario
-    $users->colum('email as mail');// com alias
-    $users->colum(['endereco','telefone']); // ou ainda varias de uma vez
-    $users->set_where('id=7');
-    $users->select();
-    $_RESULT = $users->fetch_array(); // retorna um ARRAY
-
-?>
-```
-
-Resultará no seguinte select:
-
-```sql
-SELECT nome,email as mail,endereco,telefone FROM usuarios WHERE id=7
-```
-
-### Select mais completo
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new  usuariosModel();
-    $users->colum('nome');
-    $users->colum('bairro_id');
-
-    $users->join('INNER','bairros',' bairros.id=usuarios.bairro_id')
-            ->join('LEFT','cidades',' cidades.id=usuarios.cidade_id'); // TIPO | TABELA | ON
-            
-    $users->group_by('bairros'); // GROUP BY
-
-    $users->like('nome','%edro%')->like('nome','%ão%');
-
-    $users->order('nome','asc')->order('idade','desc'); // ORDER BY nome ASC, idade DESC
-
-    $users->limit(1,10); // SET LIMIT 1, 10
-    $users->where('cidades.id=11');
-    $users->distinct(); // ignora os resultados repetidos
-    $users->debug(true); // false não retornará erros e falhas. Default:true
-    $users->select();
-
-    // $_ARRAY[0]["nome"] | $_ARRAY[1]["nome"] 
-    $_ARRAY = $users->fetch_array(); 
-
-    // $_OBJECT[0]->nome | $_OBJECT[1]->nome
-    $_OBJECT = $users->fetch_obj();
+try {
+    $db->table('users');
+    $db->name = 'João';
+    $db->insert();
     
-?>
-```
-
-Resultará em uma query assim:
-
-```sql
-SELECT  DISTINCT  nome,  bairro_id  FROM  usuarios  
-INNER  JOIN  bairros  ON  bairros.id  =  usuarios.bairro_id  
-LEFT  JOIN  cidades  ON  cidades.id  =  usuarios.cidade_id  
-WHERE  (  
-        cidades.id  =  11  
-        AND  (
-            Lower(nome)  LIKE  Lower("%edro%")  OR  Lower(nome)  LIKE  Lower("%ão%") 
-        )
-    ) GROUP  BY  bairros ORDER BY nome ASC, idade DESC
-```
-
-## SUB SELECTS
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new  usuariosModel();
-    // Puxamos todos usuarios que morem na cidade 11 ( 11=Curitiba )
-    // Criamos um sub select e instanciamos como "cidade_11"
-    $users->set_where('cidade_id=11');
-    $users->setSubQuery('cidade_11');
-
-    // Agora selecionamos com o tableSubQuery() nossa subQuery e damos o alias de "curitiba"
-    $users->tableSubQuery('(cidade_11) curitiba');
-    $users->set_where('curitiba.solteiros=1');
-
-    // Poderiamos parar poraqui mas se quiser aprofundarmos
-    $users->setSubQuery('solteiros'); 
-    $users->tableSubQuery('(solteiros) sexo');
-    $users->set_where('solteiros.sexo="male"');
-
-    //    Executamos o select puxando os moradores da cidade 11 
-    //    e depois filtramos os solteiros
-    $users->select('homens_solteiros_curitiba');
-
-    $_ARRAY = $users->fetch_array('homens_solteiros_curitiba'); 
-
-?>
-```
-
-Isso resultará na seguinte query:
-
-```sql
-SELECT  *  
-    FROM  (SELECT  *  
-        FROM  (SELECT  *  
-                FROM  usuarios
-                WHERE  (  cidade_id  =  11  ))  curitiba  
-        WHERE  (  curitiba.solteiros  =  1  ))  sexo  
-WHERE  (  solteiros.sexo  =  "male"  )
-```
-
-Também podemos aplicar uma subquery a uma coluna:
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\meusUsuario;
-    $users =  new  usuariosModel();
-
-    // Aqui apenas trazemos o total de usuarios que moram na cidade 11
-    $users->colum('COUNT(1) as total_registro ');
-    $users->set_where('cidade_id=11');
-    $users->setSubQuery('total_11'); // <----- Cria subquery "total_11"
-
-    $users->colum('user.*');
-    $users->columSubQuery('(total_11) AS total_curitibanos'); // Monta coluna com a Subquery
-    $users->set_where('total_curitibanos>100');
-    $users->prepare_select('homens_solteiros_curitiba');    
-    $_ARRAY = $users->fetch_array('homens_solteiros_curitiba'); 
-
-?>
-```
-
-```sql
-SELECT user.*, (
-    SELECT  COUNT(1) AS total_registro FROM users WHERE(cidade_id=11)
-)  AS  total_curitibanos  
-FROM  users  WHERE  (  total_curitibanos  >  100  )
-```
-
-### MULTIPLOS SELECTS
-
-Podemos também executar múltiplos selects em uma só instancia:
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new  usuariosModel();
-    $users->colum('username');
-    $users->colum('email');
-    $users->limit(1);
-    $users->prepare_select('users_1'); //Guardamos a query
+    $db->table('logs');
+    $db->action = 'user_created';
+    $db->insert();
     
-    $users->table('financeiro__historico'); // pode setar uma nova tabela
-    $users->colum('VALOR');
-    $users->limit(1);
-    $users->where('PAGADOR="'.$uid.'"');
-    $users->prepare_select('valores');//Guardamos a query
-
-    // executamos todas as querys 
-    $getInfoBanner->execQuery(function($galaxy){});
-
-    $_ARRAY = $users->fetch_array(); 
-
-?>
-```
-
-Nos resultará no seguinte array:
-
-```json
-{
-    "users_1":[
-                {
-                    "username": "username_01",
-                    "email": "exemplo@email.com"
-                }
-            ],
-    "valores":[
-                {
-                    "VALOR": "100.00"
-                }
-            ]
+    $db->commit();
+} catch (Exception $e) {
+    $db->rollback();
+    throw $e;
 }
 ```
 
-## Insert
-
-Podemos inserir dados de algumas formas diferentes:
+### Com closure (commit/rollback automáticos)
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    //FORMA SIMPLIFICADA
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->insert();
-
-    //Todas as condicionais podem ser aplicadas aqui também
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->where('NOW() > "00-00-00 00:00:00"');
-    $users->insert();
-?>
+$db->transactional(function ($db) {
+    $db->table('users');
+    $db->name = 'João';
+    $db->insert();
+});
 ```
 
-## MULTIPLOS INSERTS + TRANSACTION + ROLLBACK
+Com retorno e tratamento de erro — qualquer exceção dentro do
+closure desfaz tudo (rollback) e é relançada:
 
 ```php
-<?
-    // MULTIPLOS INSERTS
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->prepare_insert();
+try {
+    $userId = $db->transactional(function ($db) {
+        $db->table('users');
+        $db->name = 'Maria';
+        $db->email = 'maria@email.com';
+        $userId = $db->insert();
 
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->where('NOW() > "00-00-00 00:00:00"');
-    $users->prepare_insert();
+        $db->table('logs');
+        $db->action = 'user_created';
+        $db->user_id = $userId;
+        $db->insert();
 
-    // TRANSACTION + ROLLBACK
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
+        return $userId; // valor repassado pelo transactional()
+    }, function ($e) {
+        error_log('Rollback: ' . $e->getMessage());
     });
 
-    //EXECUTA OS INSERTS
-    $users->execQuery(function($galaxy){});
-?>
+    echo "Usuário criado: $userId";
+} catch (Exception $e) {
+    echo 'Falha: ' . $e->getMessage();
+}
 ```
 
-## INSERT ARRAY + TRANSACTION + ROLLBACK
+## Batch Insert
 
 ```php
-<?
-    //PUXANDO UMA ARRAY
-    $users =  new  usuariosModel();
-    $users->set_insert_obj(['UID'=>32,'NOME'=>'João', 'IDADE'=>27]);
-    $users->prepare_insert();
+$users = [
+    ['name' => 'João', 'email' => 'joao@email.com'],
+    ['name' => 'Maria', 'email' => 'maria@email.com'],
+    ['name' => 'Pedro', 'email' => 'pedro@email.com']
+];
 
-    //DENTRO DE UM LAÇO
-    foreach($_RESULTADO as $OBJ){
-        $users->set_insert_obj($OBJ);
-        $users->prepare_insert();
-    }
-
-    // TRANSACTION + ROLLBACK
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-
-    //EXECUTA OS INSERTS
-    $users->execQuery(function($galaxy){});
-?>
+$db->table('users')->insertBatch($users);
 ```
 
-## CALLBACKS
-Para termos um callback de sucesso ou erro basta inserir:
+## jQuery DataTables Integration
+
+### Uso Básico
 
 ```php
-<?
+// Auto-detecta requisição DataTables e processa
+$_EXEMPLO = new GalaxyDB();
+$_EXEMPLO->table("users");
+$_EXEMPLO->where('status', 'active');
+$_EXEMPLO->prepare_dataTable();
+$result = $_EXEMPLO->dataTable();
 
-        $users =	new galaxyDB();
-        $users->connect();
-        $users->table('usuarios');
-        $users->UID = 3456;
-        $users->NOME='João';
-        $users->IDADE=27;
-        $users->prepare_insert('adiciona_user');
-
-        $users->transaction(function ($ERROR) {
-            // Callback de erro!
-            // Aqui o $ERROR, é o proprio retorno do MySQL
-            throw  new  ErrorException($ERROR, 1);
-        });
-
-        $users->execQuery(function($galaxy){
-            // Callback de sucesso!
-            // Aqui o $galaxy, é o proprio objeto da classe
-            // que no caso é  $users
-            die(var_dump($galaxy->_last_id));
-        });
-
-
-?>
+header('Content-Type: application/json');
+die(json_encode($result));
 ```
 
-
-## UPDATE:
+### Com Colunas Específicas
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
+$db = new GalaxyDB();
+$db->table("products");
+$db->where('available', 1);
+$db->prepare_dataTable(
+    ['name', 'sku', 'description'],  // Colunas pesquisáveis
+    ['name', 'price', 'created_at']  // Colunas ordenáveis (opcional)
+);
+$result = $db->dataTable();
 
-    //FORMA SIMPLIFICADA
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->update();
-    
-    //Todas as condicionais podem ser aplicadas aqui também
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->where('UID="7365823765"');
-    $users->update();
-?>
+echo json_encode($result);
 ```
 
-## MULTIPLOS UPDATES + TRANSACTION + ROLLBACK:
+### Encadeamento Completo
 
 ```php
-<?php
-    // MULTIPLOS UPDATES
-    $users =  new  usuariosModel();
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->where('UID="46746876"');
-    $users->prepare_update();
-    
-    $users->coluna1 = 'valor';
-    $users->coluna2 = 'valor';
-    $users->coluna3 = 'valor';
-    $users->where('UID="9653566573"');
-    $users->prepare_update();
-    
-    // TRANSACTION + ROLLBACK
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-    
-    //EXECUTA OS UPDATES
-    $users->execQuery(function($galaxy){});
-?>
+$response = (new GalaxyDB())
+    ->table("orders")
+    ->where('status', 'pending')
+    ->where('created_at', '2024-01-01', '>=')
+    ->prepare_dataTable(['order_number', 'customer', 'total'])
+    ->dataTable();
+
+die(json_encode($response));
 ```
 
-## MULTIPLOS UPDATES COM ARRAYS:
+### Resposta DataTables
 
-```php
-<?php
-    //PUXANDO UMA ARRAY
-    $users =  new  usuariosModel();
-    $users->set_update_obj(['UID'=>32,'NOME'=>'João', 'IDADE'=>27]);
-    $users->prepare_update();
-
-    //DENTRO DE UM LAÇO
-    foreach($_RESULTADO as $OBJ){
-        $users->set_update_obj($OBJ);
-        $users->prepare_update();
-    }
-
-    // TRANSACTION + ROLLBACK
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-
-    //EXECUTA OS INSERTS
-    $users->execQuery(function($galaxy){});
-?>
-```
-
-## DELETE
-
-```php
-<?php
-
-    //DELETE DIRETO E SIMPLES
-    $users =  new  usuariosModel();
-    $users->where('UID=32');
-    $users->delete();
-
-    //PREPARANDO MULTIPLOS
-    $users =  new  usuariosModel();
-    $users->where('UID=32');
-    $users->prepare_delete();//Armazena
-
-    //DENTRO DE UM LAÇO
-    foreach($_RESULTADO as $OBJ){
-        $users->where('UID='.$OBJ['UID']);
-        $users->prepare_delete();//Armazena
-    }
-
-    // TRANSACTION + ROLLBACK
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-
-    //EXECUTA OS DELETES
-    $users->execQuery(function($galaxy){});
-?>
-```
-
-## FUNÇÕES NA MODEL
-
-Você pode também estender padrões em sua model.  
-Podendo abstrair mais nossas consultas.
-
-Seguindo o exemplo abaixo:
-
-```php
-<?php
-    namespace IsraelNogueira\Models;
-    use IsraelNogueira\galaxyDB\galaxyDB;
-
-    class usuariosModel    extends    galaxyDB    {
-        protected $table=  'usuarios';
-
-        // AQUI MONTAMOS A NOSSA FUNÇÃO ESTENDIDA
-        public function cidadeEstado(){
-            $this->colum('city.nome as cidade');
-            $this->colum('uf.nome as uf');
-            $this->join('LEFT','table_cidade cidade','cidade.id=usuarios.cidade_id');
-            $this->join('LEFT','table_uf uf','uf.id=cidade.uf_id');
-        }
-
-    }
-?>
-```
-
-E quando for utilizar a classe:
-
-```php
-
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new usuariosModel();
-    $users->colum('nome');
-    $users->colum('idade');
-    $users->cidadeEstado(); //====> aqui executamos nossa função
-    $users->select();
-    $_RESULT = $users->fetch_array();
-
-?>
-```
-
-
-# STORED PROCEDURES
-
-    Uma Store Procedure, pode ser chamada de duas maneiras.
-
-### 1ª - Função ->SP()
-
-```$usuarios->sp( NOME_DA_SP, ARRAY_PARAMS );```
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $usuarios = new usuariosModel();
-    $usuarios->sp("processaDados",['PARAM0','PARAM1','PARAM2']);
-    $usuarios->prepare_sp();
-    $usuarios->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-    $usuarios->execQuery(function($galaxy){});
-
-    $_RESULT = $users->fetch_array();
-
-
-?>
-```
-
-### 2ª - FUNÇÃO MÁGICA 
-
-Você também pode chamar simplesmente adicionando ```sp_ ``` na frente da sua função, 
-que a classe automaticamente entende que essa função é uma Stored Procedure;
-
-Exemplo:
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $usuarios = new usuariosModel();
-	$teste->sp_processaDados('PARAM0','PARAM1','PARAM2');
-	$teste->sp_sobePontos('PARAM0','PARAM1','PARAM2');
-	$teste->prepare_sp();
-
-	$teste->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-	$teste->execQuery(function($galaxy){});
-
-?>
-```
-
-## PARÂMTROS IN OUT  
-
-Todo parâmetro que você inserir com ```@``` no início, 
-a classe identifica que é um parâmetro de saída.
-
-```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $usuarios = new usuariosModel();
-	$teste->sp_processaDados('PARAM0','@_NOME','@_EMAIL',25);
-	$teste->sp_sobePontos(637,'@_NOME');
-	$teste->prepare_sp();
-
-	$teste->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-	$teste->execQuery(function($galaxy){});
-
-	$_RESULT = $teste->params_sp();
-
-?>
-```
-A variável ```$_RESULT``` representará a seguinte saída:
-
+Quando há requisição DataTables:
 ```json
-    {
-        "processaDados":{
-            "@_NOME":"João da Silva",
-            "@_EMAIL":"joao@gmail.com",
+{
+    "draw": 1,
+    "recordsTotal": 1500,
+    "recordsFiltered": 45,
+    "data": [
+        {"id": 1, "name": "João", "email": "joao@example.com"},
+        {"id": 2, "name": "Maria", "email": "maria@example.com"}
+    ],
+    "filter": {"search": "João", "order": [], "columns": []}
+}
+```
+
+Quando NÃO há requisição DataTables (fallback):
+```json
+{
+    "draw": 1,
+    "recordsTotal": 2,
+    "recordsFiltered": 2,
+    "data": [
+        {"id": 1, "name": "João", "email": "joao@example.com"},
+        {"id": 2, "name": "Maria", "email": "maria@example.com"}
+    ],
+    "filter": null
+}
+```
+
+Respostas são limitadas a 5000 linhas por padrão, inclusive com
+`length=-1` (5º parâmetro de `prepare_dataTable()` ajusta o teto).
+
+### HTML Frontend
+
+```html
+<table id="usersTable" class="display">
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>Nome</th>
+            <th>Email</th>
+            <th>Telefone</th>
+        </tr>
+    </thead>
+</table>
+
+<script>
+$(document).ready(function() {
+    $('#usersTable').DataTable({
+        processing: true,
+        serverSide: true,
+        ajax: {
+            url: 'api/users.php',
+            type: 'POST'
         },
-        "sobePontos":{
-            "@_NOME2":"João da Silva"
+        columns: [
+            { data: 'id' },
+            { data: 'name' },
+            { data: 'email' },
+            { data: 'phone' }
+        ],
+        language: {
+            url: '//cdn.datatables.net/plug-ins/1.13.7/i18n/pt-BR.json'
         }
-    }
+    });
+});
+</script>
 ```
 
-## PARÂMTROS IN OUT MAIS SELECTS
-
-Caso a sua Store Procedure possúa algum select interno, 
-será processado como uma query;
+## Classes Estendidas
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
+use IsraelNogueira\galaxyDB\Core\GalaxyDB;
 
-    $usuarios = new usuariosModel();
-	$usuarios->table("produtos");
-	$usuarios->limit(1);
-	$usuarios->prepare_select("LISTA_PRODUTOS");
+class User extends GalaxyDB
+{
+    protected string $table = 'users';
 
-	$usuarios->sp_processaDados('PARAM0','@_NOME','@_EMAIL',25);
-	$usuarios->sp_sobePontos(637,'@_NOME');
-	$usuarios->prepare_sp();
+    // Nunca entram via insert/update e saem ocultas na leitura
+    protected array $columnsBlocked = ['role', 'token'];
 
-	$usuarios->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-	$usuarios->execQuery(function($galaxy){});
+    // Allowlist opcional: preenchida, SÓ estas entram no insert/update
+    // protected array $columnsEnabled = ['name', 'email', 'status'];
 
-    $_RESULT = $usuarios->fetch_array();
-    $_OUTPUT = $usuarios->params_sp();
+    // Funções SQL vetadas nas expressões verificadas
+    protected array $functionsBlocked = ['SLEEP', 'BENCHMARK', 'LOAD_FILE'];
 
-?>
-```
-Resultará em:
+    // Codificação automática (requer GALAXY_CRYPT_KEY p/ cripto GCM)
+    protected array $base64Columns = ['api_token'];
+    protected array $encryptedColumns = ['cpf'];
 
-$_RESULT:
-```json
-
+    public function __construct(?array $conn = null)
     {
-        "LISTA_PRODUTOS" : [
-                    {
-                        "id": 654,
-                        "nome": "cadeira de madeira",
-                        "valor": 21.5,
-                    },
-                    {
-                        "id": 655,
-                        "nome": "Mesa de plástico",
-                        "valor": 149.9,
-                    }
-                ]
+        parent::__construct($conn);
+        // Strict: oculta password/cpf/... na leitura + veta funções
+        // sensíveis nas verificações (não barra a escrita)
+        $this->setSecurityLevel('strict');
     }
-```
 
-$_OUTPUT:
-```json
+    // CREATE: valida colunas, hash na senha (cpf criptografa sozinho)
+    public function create(array $input): int|bool
     {
-        "processaDados":{
-            "@_NOME":"João da Silva",
-            "@_EMAIL":"joao@gmail.com",
-        },
-        "sobePontos":{
-            "@_NOME2":"João da Silva"
-        }
+        $data = $this->validateData($input); // 'role'/'token' aqui => exceção
+
+        $data['password'] = password_hash($input['password'], PASSWORD_DEFAULT);
+
+        return $this->set_insert_obj($data)->insert();
     }
+
+    // UPDATE parcial (WHERE é obrigatório)
+    public function rename(int $id, string $name): int
+    {
+        $this->name = $name;
+        $this->where('id', $id);
+        return $this->update();
+    }
+
+    public function deactivate(int $id): int
+    {
+        $this->status = 'inactive';
+        $this->where('id', $id);
+        return $this->update();
+    }
+
+    // UPDATE em lote com batch + transaction
+    public function deactivateMany(array $ids): array
+    {
+        $this->status = 'inactive';
+        $this->whereIn('id', $ids)->prepare_update('off');
+        $this->transaction(function ($e) { throw new ErrorException($e); });
+        return $this->execQuery();
+    }
+
+    // SELECT com expressão verificada contra functionsBlocked
+    public function countByStatus(): array
+    {
+        $expr = 'COUNT(*) AS total';
+        $this->functionVerifyString($expr); // SLEEP()/BENCHMARK() => exceção
+        return $this->columRaw($expr)->colum('status')->groupBy('status')->select();
+    }
+
+    public function findByEmail(string $email): ?array
+    {
+        return $this->where('email', $email)->first();
+    }
+
+    // Login: password sai oculto em strict => withBlocked revela
+    public function findForLogin(string $email): ?array
+    {
+        return $this->withBlocked()->where('email', $email)->first();
+    }
+
+    public function getActive(): array
+    {
+        return $this->where('status', 'active')
+                    ->whereNull('deleted_at')
+                    ->select();
+    }
+
+    public function getActiveDataTable(): array
+    {
+        return $this->where('status', 'active')
+                    ->prepare_dataTable(['name', 'email', 'phone'])
+                    ->dataTable();
+    }
+}
+
+// Uso
+$user = new User();
+$id = $user->create($_POST); // 'role' em $_POST => exceção, não vira admin
+$user->rename($id, 'João Silva');
+$user->deactivateMany([1, 2, 3]);
+
+// Leitura já vem sem role/token/password (ocultas); login revela
+$row = (new User())->findForLogin($email);
+$ok = $row && password_verify($senha, $row['password']);
 ```
 
+Nível `strict` (opcional): oculta colunas sensíveis (`password`, `token`,
+`cpf`, ...) na leitura e veta funções sensíveis (`SLEEP`, ...) nas
+verificações. Não barra a escrita: hash de senha e CPF continuam
+graváveis normalmente. Defina antes do primeiro uso:
 
-# CRIPTOGRAFIA
+```php
+$user->setSecurityLevel('strict');
+```
 
-Para utilizar essa funcionalidade, será necessário inserir dois parametros no arquivo *_/.env_*:<br>
-```GALAXY_CRYPT_KEY``` e ```GALAXY_CRYPT_IV```;
+## Configuração de Conexão
+
+### Via Array
+
+```php
+$db = new GalaxyDB([
+    'DB_TYPE' => 'mysql',
+    'DB_HOST' => 'localhost',
+    'DB_PORT' => '3306',
+    'DB_DATABASE' => 'meu_banco',
+    'DB_USERNAME' => 'usuario',
+    'DB_PASSWORD' => 'senha',
+    'DB_CHAR' => 'utf8mb4'
+]);
+```
+
+### Via Variáveis de Ambiente
 
 ```env
-
-    # /var/www/.env
-
-    # Uma chave forte
-    GALAXY_CRYPT_KEY=
-
-    # 16 caracteres
-    GALAXY_CRYPT_IV=
-
+DB_TYPE=mysql
+DB_HOST=localhost
+DB_PORT=3306
+DB_DATABASE=meu_banco
+DB_USERNAME=usuario
+DB_PASSWORD=senha
+DB_CHAR=utf8mb4
 ```
-><br>
-> Para mais detalhes, leia a documentação do PHP:<br>
-> https://www.php.net/manual/en/function.openssl-encrypt<br>
-> https://www.php.net/manual/en/function.openssl-decrypt<br>
-><br>
-
-Digamos que você tenha algum dado sensível em sua base,<br>
-e não gostaria de deixar ela solta em meio a outros dados em suas tabelas;
-
-Você poderá utilizar o método ```isCrypt()```
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new  usuariosModel();
-    $users->NOME                = 'João da Silva';
-    $users->isCrypt()->CPF      = '947.029.456-67';
-    $users->isCrypt()->EMAIL    = 'email@secret.com';
-    $users->isCrypt()->PIN      = '3659';
-    $users->insert();
-
-?>
+$db = new GalaxyDB();
 ```
-Em sua base ficará assim:
 
-| NOME | CPF | EMAIL | PIN
-|--|--|--|--|
-| João da Silva  | NCUB1pM9/orreKyzctvaVg== | wOvOZFR1hItpTWiwa4m3ntak= | a45EqjRSU0RRrmTEFQifvA== | 
-
-
-E quando for receber esse valor, sete novamente a flag.
+### Conexão Customizada em Classe Estendida
 
 ```php
-<?php
-    include "vendor\autoload.php";
-    use  App\Models\usuariosModel;
-
-    $users =  new  usuariosModel();
-    $users->colum('NOME');
-    $users->isCrypt()->colum('CPF');
-    $users->isCrypt()->colum('EMAIL');
-    $users->isCrypt()->colum('PIN');
-
-    $users->prepare_select('usuarios');
-    $users->transaction(function ($ERROR) {
-        throw  new  ErrorException($ERROR, 1); // erro
-    });
-    $users->execQuery(function($galaxy){});
-
-
-?>
+class User extends GalaxyDB
+{
+    protected string $table = 'users';
+    protected ?array $customConnectData = [
+        'DB_TYPE' => 'mysql',
+        'DB_HOST' => 'localhost',
+        'DB_DATABASE' => 'usuarios_db'
+        // demais chaves (usuário/senha) vêm do ambiente
+    ];
+}
 ```
 
-# RAC - REGISTRO DE ALTERAÇÕES DE CONTEÚDO
+## Bancos de Dados Suportados
 
-O GalaxyDB possui um mecanismo integrado de registro de alterações de conteúdo que permite rastrear e visualizar todas as modificações feitas nos dados do conteúdo. Esse recurso permite uma gestão mais eficiente e um histórico completo das alterações realizadas, facilitando a auditoria e o controle de versões.
+- MySQL / MariaDB
+- PostgreSQL
+- SQLite
+- Oracle
+- Microsoft SQL Server
+- Firebird
 
-Para ativar serviço:
-```plaintext
-$   composer run-script galaxy enable-rac
-```
+## Raw Queries
 
-Para desativar serviço:
-```plaintext
-$   composer run-script galaxy disable-rac
-```
-
-Você também pode executar programaticamente em PHP:
 ```php
-<?php
-    include "vendor\autoload.php";
-    use IsraelNogueira\galaxyDB\galaxyDB;
+// Query com retorno
+$result = $db->raw('SELECT * FROM users WHERE id = :id', [':id' => 1]);
 
-    // ATIVA SERVIÇO
-	$_SELECT =	new galaxyDB();
-	$_SELECT->connect();
-	$_SELECT->enableRAC();
-
-    // DESATIVA SERVIÇO
-	$_SELECT =	new galaxyDB();
-	$_SELECT->connect();
-	$_SELECT->disableRAC();
-
-?>
+// Query sem retorno (INSERT, UPDATE, DELETE)
+$affected = $db->exec('UPDATE users SET status = :status', [':status' => 'active']);
 ```
 
-Isso criará uma tabela em sua base chamada ``GALAXY__RAC`` onde será inserido 5 colunas:<br>
-- ``TABELA``: Tabela que foi feita a ação	
-- ``ACTION``: INSERT | UPDATE | DELETE
-- ``QUERY``: Query que foi executada	
-- ``ROLLBACK``: Query "ctrl+z", voltará ao estado anterior da ação executada 
-- ``DATA_HORA``: Data e hora que foi executado o comando
+### SQL explícito no builder (métodos `*Raw`)
 
-<p align="center">
-    <img src="https://github.com/israel-nogueira/galaxy-db/blob/0b67fbc4fde366716a4e1170227a31cfaa36e0cb/src/tabela_rollback.png"/>
-</p>
+Os métodos estruturados validam identificadores. Para expressões SQL
+escritas pelo desenvolvedor, use as variantes `*Raw`:
 
-# MIGRATIONS
-
-O GalaxyDB também possúi um sistema de migration próprio;<br/>
-Isso quer dizer que todas as alterações estruturais feitas na base de dados,<br/>
-como criação/alterações/exclusões  de ```TABELAS```,```COLUNAS```, ```TRIGGERS``` ou ```STORE PROCEDURES```.
-
-> Atenção:<br>
->Para que essas funções funcionem, é necessário antes executar esse comando em seu MySQL;<br>
->Obs.: Coloque o PATH do seu arquivo da sua preferencia<br>
-```sql
-
-    SET GLOBAL general_log = 'ON';
-    SET GLOBAL general_log_file="/var/www/html/galaxyDB/galaxy.log";
-
-```
-
-### EXECUTANDO
-Pronto! Agora que estamos configurados, você pode criar umas tabelas,<br> 
-editar umas colunas, criar algumas triggers e execute o comando:
-
-CLI:
-```plaintext
-  
-   composer run-script galaxy new-migration
-
-```
-
-Você também pode executar programaticamente em PHP:
 ```php
-<?php
-    include "vendor\autoload.php";
-    use IsraelNogueira\galaxyDB\galaxyDB;
-
-	$_SELECT =	new galaxyDB();
-	$_SELECT->connect();
-	$_SELECT->setHistorySQLfile();
-
-?>
+$db->whereRaw('YEAR(created_at) = :ano', [':ano' => 2024]);
+$db->columRaw('COUNT(*) AS total');
+$db->joinRaw('LEFT', 'deps d', 'd.id = u.dep OR d.id IS NULL');
+$db->orderByRaw('RAND()');
+$db->tableRaw('(SELECT id FROM users) AS u');
 ```
 
-Agora você poderá verificar que foi criado um arquivo na raiz do sistema:<br>  
-```/galaxyDB/{DB_DATABASE}_{d-m-Y-H-i-s}.sql```;
+### Valores raw com `command()`
 
-```sql
+Para termos nativos do banco em valores (funções, expressões), use
+`command()` — o valor vai literal no SQL, sem binding:
 
-CREATE TABLE `DBNAME`.`NOVA_TABELA` (`ID` INT NOT NULL AUTO_INCREMENT , `COLUNA1` VARCHAR(123) NOT NULL, `COLUNA2` INT(11) NOT NULL , PRIMARY KEY (`ID`)) ENGINE = InnoDB;
-ALTER TABLE `NOVA_TABELA` DROP `COLUNA1`;
-ALTER TABLE `NOVA_TABELA` DROP `COLUNA2`; 
+```php
+// NOW() literal no insert
+$db->table('users');
+$db->name = 'João';
+$db->created_at = $db->command('NOW()');
+$db->insert();
 
+// Incremento atômico no update
+$db->table('counters');
+$db->total = $db->command('total + 1');
+$db->where('id', 1);
+$db->update();
+
+// Raw no WHERE (sem binding)
+$rows = $db->table('users')
+    ->where('created_at', $db->command('NOW()'))
+    ->select();
 ```
+
+Só com expressões escritas pelo desenvolvedor — nunca com entrada
+do usuário. Vale em `insert`/`update`/`where`/`having` (+ batch).
+
+## Debug
+
+```php
+$db->setDebug(true);
+$users = $db->table('users')->select();
+
+// Ver última query executada
+echo $db->getLastQuery();
+
+// Ver último ID inserido
+echo $db->lastInsertId();
+
+// Ver linhas afetadas
+echo $db->affectedRows();
+```
+
+Por segurança, valores de bindings no `getQueryLog()` vêm redigidos
+(`[string]`, `[int]`, ...) — senhas e PII nunca aparecem em texto puro.
+Para ver os valores reais durante depuração local:
+
+```php
+$db->setDebug(true)->debugBindings(); // NUNCA em produção
+```
+
+## Stored Procedures
+
+```php
+// Executa stored procedure chamando sp_nome_da_procedure
+$result = $db->sp_listar_usuarios(1, 'active');
+```
+
+## Testes
+
+```bash
+composer test
+```
+
+Roda a suite em `tests/` (sem dependências externas e sem banco:
+usa SQL gerado, validações e unidades puras).
+
+### Teste de fumaça (MySQL real)
+
+A suite não executa nada no banco; o fumaça prova os caminhos PDO de
+verdade (transações, procedures com OUT, ida/volta de base64/crypt):
+
+```bash
+docker run --name galaxy-mysql -e MYSQL_ROOT_PASSWORD=rootcode -e MYSQL_DATABASE=galaxy_smoke -p 3306:3306 -d mysql:8.0
+composer smoke
+```
+
+Config via ambiente: `GALAXY_SMOKE_HOST` (127.0.0.1), `GALAXY_SMOKE_PORT`
+(3306), `GALAXY_SMOKE_DB` (galaxy_smoke), `GALAXY_SMOKE_USER` (root),
+`GALAXY_SMOKE_PASS` (rootcode). A tabela e a procedure `smoke_*` são
+criadas e removidas pelo próprio script.
+
+## Requisitos
+
+- PHP >= 8.1
+- ext-pdo
+- ext-openssl (só para `Security\Encryption`)
+
+## Para assistentes de IA
+
+O arquivo [llms.txt](llms.txt) resume a API, as regras e as armadilhas
+da lib num formato feito para consumo por IAs.
+
+## Licença
+
+MIT — ver arquivo [LICENSE](LICENSE).
+
+## Autor
+
+Israel Nogueira
