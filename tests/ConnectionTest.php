@@ -69,9 +69,11 @@ test('sqlite rejeita path com .. e aceita path válido', function () {
             GalaxyDB::connect(['DB_TYPE' => 'sqlite', 'DB_DATABASE' => '../x.sqlite']);
         }, Exception::class, 'DB_DATABASE');
 
-        // Path válido passa da validação e só para no driver ausente.
+        // Path válido passa da validação e só para na conexão: sem o
+        // driver falha com "could not find driver"; com o driver, falha
+        // porque o diretório não existe. Ambos viram "Erro de conexão".
         $e = expectThrowable(function () {
-            GalaxyDB::connect(['DB_TYPE' => 'sqlite', 'DB_DATABASE' => ':memory:']);
+            GalaxyDB::connect(['DB_TYPE' => 'sqlite', 'DB_DATABASE' => '/gx_dir_inexistente_xyz/banco.sqlite']);
         }, Exception::class, 'Erro de conexão');
         assertTrue($e->getPrevious() instanceof PDOException);
     });
